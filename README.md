@@ -1,1 +1,153 @@
 # ExcelCSVParseHelper
+
+Read selected CSV columns, map their values to worksheet cells, and update
+existing Excel workbooks. You can also read worksheet ranges and split
+positive and negative values for further processing.
+
+## Installation
+
+Requires Python 3.10 or later.
+
+```bash
+python -m pip install ExcelCSVParseHelper
+```
+
+## Upgrade notes for 1.2.5
+
+**Check calls that specify more than one row before updating existing workbooks.**
+Both `parse_range` and `parse_from_excel` now read through the specified end row,
+inclusive. Values are collected left to right, then top to bottom, in one flat
+list. Cells read as `None` are skipped, including formulas without cached
+results. Zeros are retained. For example, rows containing 21, 22 and 31, 32
+produce `[21.0, 22.0, 31.0, 32.0]`. Row boundaries and blank positions are
+not preserved. An entirely blank range produces an empty list.
+
+`parse_from_excel` maps this sequence down one destination column, adding
+the optional header once. Writing the mapping can overwrite cells below the
+old output. A short first row can also bring later values into a fixed-size
+downstream window. Test on a copy of your template first.
+
+For one row, set `end_row=start_row`. Omitting `end_row` in `parse_range`
+or passing `None` in either function also reads one row. Both functions
+keep their existing parameters. To preserve first-row behaviour throughout
+an older script without changing its calls, explicitly import the helpers
+below in place of their normal imports.
+
+```python
+from ExcelCSVParseHelper.legacy import parse_range, parse_from_excel
+```
+
+### Searching uneven CSV rows
+
+When searching selected columns, `tag_scanner_csv_helper_v5` now checks
+the fields present in each record and continues past short records.
+These records still count toward the returned row number. A missing field
+does not match an exact empty-string search. An explicitly empty field
+does. Negative indices count from the end of each individual record.
+Unknown header names still raise `ValueError` when selecting by name.
+
+## Upgrade notes for 1.2.4
+
+**If you use `skip_after_four=True`, check your workbook templates.** In
+1.2.3, the fifth and sixth entries could map to the same cell. The sixth
+value then replaced the fifth. Version 1.2.4 keeps both values and leaves
+one worksheet row untouched after every four entries. Later values may
+move, so review any workarounds before updating existing workbooks.
+
+With the first entry in A1, the first nine values now go to A1–A4,
+A6–A9 and A11. Any formulas or labels in A5 and A10 stay in place.
+An included header counts as the first entry.
+
+For applications that must reproduce the 1.2.3 layout, pass
+`skip_after_four=True, legacy_skip_mode=True` to `set_source` or
+`prepare_cells`. **This can silently discard values.** The keyword-only
+`legacy_skip_mode` defaults to `False` and has no effect when skipping
+is off. Calls that omit `skip_after_four` still use consecutive rows.
+
+## Write a CSV column to a workbook
+
+This example creates a temporary CSV and workbook, writes five values,
+then reopens the workbook to verify that the spacer row was preserved.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from openpyxl import Workbook, load_workbook
+from ExcelCSVParseHelper import insert_data_to_excel, set_source
+
+with TemporaryDirectory() as folder:
+    csv_path = Path(folder) / "input.csv"
+    book_path = Path(folder) / "report.xlsx"
+    csv_path.write_text("value;unit\n10;kW\n20;kW\n30;kW\n40;kW\n50;kW\n", encoding="utf-8")
+
+    book = Workbook()
+    book.active.title = "Data"
+    book.active["A5"] = "=SUM(A1:A4)"
+    book.save(book_path)
+    book.close()
+
+    data = set_source(
+        base_path=str(csv_path),
+        sep=";",
+        columns_to_keep=["value"],
+        column_target="value",
+        file_path=str(book_path),
+        prefix_letter="A",
+        start_int=0,
+        skip_after_four=True,
+    )
+    insert_data_to_excel(data["file_path"], data["column_insert"], sheet_arg="Data")
+
+    book = load_workbook(book_path)
+    try:
+        sheet = book["Data"]
+        assert [sheet[f"A{i}"].value for i in range(1, 7)] == [
+            10, 20, 30, 40, "=SUM(A1:A4)", 50
+        ]
+    finally:
+        book.close()
+```
+
+For your own files, supply the full CSV path and an existing workbook
+and sheet. The writer saves in place. Start with a copy of your template.
+If opening or saving fails, the writer prints a warning and returns.
+Verify the saved cells before relying on the result.
+
+## Select or exclude CSV columns
+
+For a semicolon-delimited file named `input.csv` with columns `value` and
+`unit`, either call below returns a DataFrame containing only `value`.
+
+```python
+from ExcelCSVParseHelper import prepare_source
+
+selected = prepare_source(
+    base_path="input.csv", sep=";", columns_to_keep=["value"]
+)
+filtered = prepare_source(
+    base_path="input.csv", sep=";", columns_to_keep=None,
+    white_list=False, columns_to_drop=["unit"]
+)
+```
+
+## Coordinate workbook updates
+
+The package installs `LockFileSemaphore` automatically. If several processes
+update a workbook, have each one use the same lock path around the entire
+read, edit and save operation. The writer does not acquire a lock automatically.
+
+```python
+from LockFileSemaphore import FileLock
+from ExcelCSVParseHelper import insert_data_to_excel
+
+with FileLock("report.xlsx.lock"):
+    insert_data_to_excel("report.xlsx", {"B2": 100}, sheet_arg="Data")
+```
+
+## Platform notes
+
+CSV parsing and workbook updates use pandas and openpyxl. On Windows,
+pip also installs `psutil` and `pywin32` for the Excel process helpers.
+On macOS and Linux, close the workbook manually if needed.
+`reopen_excel_file` attempts to launch the default application.
