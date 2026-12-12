@@ -542,7 +542,7 @@ def sniff_delimiter(
         return _read_and_sniff(f_or_path)  # type: ignore[arg-type]
 
     # Case 2: a path -> open briefly just to sniff
-    path = str(f_or_path)
+    path = os.fspath(f_or_path)
     opener = gzip.open if path.lower().endswith((".gz", ".gzip")) else open
     try:
         with opener(path, "rt", encoding=encoding, newline="") as f:
@@ -551,10 +551,11 @@ def sniff_delimiter(
         return None
 
 
-def _open_text(path: str, *, encoding: str):
+def _open_text(path: str | os.PathLike[str], *, encoding: str):
     """
     Open plain text or gzip-compressed text transparently.
     """
+    path = os.fspath(path)
     if path.lower().endswith((".gz", ".gzip")):
         return gzip.open(path, "rt", encoding=encoding, errors="replace", newline="")
     return open(path, "r", encoding=encoding, errors="replace", newline="")
@@ -572,7 +573,7 @@ def _map_column_names(header: List[str], names: List[str]) -> List[int]:
         raise ValueError(f"Column(s) not found in header: {missing}") from e
 
 def tag_scanner_csv_helper_v5(
-    file_path: str,
+    file_path: str | os.PathLike[str],
     keyword: str,
     *,
     exact: bool = False,

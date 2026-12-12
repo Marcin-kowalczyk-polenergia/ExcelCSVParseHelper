@@ -140,6 +140,9 @@ and sheet. The writer saves in place. Start with a copy of your template.
 If opening or saving fails, the writer prints a warning and returns.
 Verify the saved cells before relying on the result.
 
+The CSV scanner and delimiter lookup accept string paths and text filesystem
+paths such as `pathlib.Path`, including for gzip files.
+
 ## Select or exclude CSV columns
 
 For a semicolon-delimited file named `input.csv` with columns `value` and

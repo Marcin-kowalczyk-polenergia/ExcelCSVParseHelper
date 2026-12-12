@@ -1,4 +1,5 @@
 import gzip
+from pathlib import Path
 import pytest
 from ExcelCSVParseHelper import prepare_source, sniff_delimiter, tag_scanner_csv_helper_v5 as scan
 
@@ -76,3 +77,15 @@ def test_prepare_source_open_utf8_stream(tmp_path):
     with path.open(encoding="utf-8") as stream:
         source = prepare_source(base_path=stream, sep=",", columns_to_keep=["region"])
     assert source["region"].tolist() == ["Aegean"]
+
+
+def test_scan_path_object(signed_csv):
+    assert scan(Path(signed_csv), "Aegean", columns_by_name=["region"], exact=True) == 2
+
+
+def test_sniff_filesystem_path_protocol(signed_csv):
+    class SourcePath:
+        def __fspath__(self):
+            return signed_csv
+
+    assert sniff_delimiter(SourcePath(), [",", ";"]) == ","
