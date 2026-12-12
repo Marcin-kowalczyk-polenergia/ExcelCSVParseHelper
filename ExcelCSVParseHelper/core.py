@@ -155,8 +155,13 @@ def close_excel_file_if_open(file_path):
                     # Iterate over open workbooks
                     for wb in excel_app.Workbooks:
                         try:
-                            if os.path.basename(wb.FullName).lower() == os.path.basename(
-                                file_name.lower()
+                            full_name = wb.FullName
+                            # An unsaved workbook can report only a name, and a
+                            # different directory can contain a file of the same name.
+                            if (
+                                os.path.isabs(full_name)
+                                and os.path.basename(full_name).lower() == file_name.lower()
+                                and os.path.samefile(file_path, full_name)
                             ):
                                 wb.Close(SaveChanges=True)  # Close the workbook
                                 print(f"Closed the file: {file_name}")
@@ -185,7 +190,7 @@ def close_excel_file_if_open(file_path):
         return False
 
     if not file_closed:
-        print(f"The file {file_name} was not open.")
+        print(f"No matching workbook was closed for {file_name}.")
 
     return file_closed
 
