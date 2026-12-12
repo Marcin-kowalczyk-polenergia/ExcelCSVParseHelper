@@ -12,6 +12,20 @@ Requires Python 3.10 or later.
 python -m pip install ExcelCSVParseHelper
 ```
 
+## Upgrade notes for 1.2.7
+
+CSV paths now use `utf-8-sig` by default in `tag_scanner_csv_helper_v5`,
+`sniff_delimiter`, and `prepare_source`. A UTF-8 byte order mark (BOM) at
+the start of the file is skipped before parsing. This fixes searches that
+could match the wrong column when the first header was quoted and contained
+the delimiter. Plain UTF-8 files read as before.
+
+If your scanner or delimiter lookup relies on a literal leading U+FEFF,
+pass `encoding="utf-8"` to that function to restore its previous decoding.
+For `prepare_source`, pass an already-open text stream as `base_path` to
+choose the decoding yourself (for example, `open(path, encoding="utf-8",
+newline="")` or `gzip.open(path, "rt", encoding="utf-8", newline="")`).
+
 ## Upgrade notes for 1.2.6
 
 - `tag_scanner_csv_helper_v5` recognizes the `.gz` and `.gzip` suffixes

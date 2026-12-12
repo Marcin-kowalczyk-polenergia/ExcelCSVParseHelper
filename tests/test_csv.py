@@ -1,6 +1,6 @@
 import gzip
 import pytest
-from ExcelCSVParseHelper import tag_scanner_csv_helper_v5 as scan
+from ExcelCSVParseHelper import prepare_source, sniff_delimiter, tag_scanner_csv_helper_v5 as scan
 
 
 @pytest.fixture(params=[".csv", ".csv.gz"])
@@ -44,3 +44,35 @@ def test_compressed_suffix(tmp_path, suffix):
     with gzip.open(path, "wt", encoding="utf-8", newline="") as stream:
         stream.write("id,city\n1,Ankara\n")
     assert scan(str(path), "Ankara", columns=[1], exact=True) == 2
+
+
+@pytest.fixture(params=[".csv", ".csv.gz"])
+def signed_csv(tmp_path, request):
+    path = tmp_path / ("regions" + request.param)
+    writer = gzip.open if request.param.endswith(".gz") else open
+    with writer(path, "wt", encoding="utf-8-sig", newline="") as stream:
+        stream.write('"city,name",region,code\r\nIzmir,Aegean,A\r\n')
+    return str(path)
+
+
+def test_scan_bom_before_quoted_header(signed_csv):
+    assert scan(signed_csv, "A", columns_by_name=["region"], exact=True) == -1
+    assert scan(signed_csv, "Aegean", columns_by_name=["region"], exact=True) == 2
+    assert scan(signed_csv, "Izmir", columns_by_name=["city,name"], exact=True) == 2
+
+
+def test_sniff_bom_before_quoted_header(signed_csv):
+    assert sniff_delimiter(signed_csv, [",", ";"]) == ","
+
+
+def test_prepare_source_bom_before_quoted_header(signed_csv):
+    source = prepare_source(base_path=signed_csv, sep=",", columns_to_keep=["region"])
+    assert source["region"].tolist() == ["Aegean"]
+
+
+def test_prepare_source_open_utf8_stream(tmp_path):
+    path = tmp_path / "regions.csv"
+    path.write_text("city,region\nIzmir,Aegean\n", encoding="utf-8")
+    with path.open(encoding="utf-8") as stream:
+        source = prepare_source(base_path=stream, sep=",", columns_to_keep=["region"])
+    assert source["region"].tolist() == ["Aegean"]
