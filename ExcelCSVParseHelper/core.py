@@ -196,6 +196,10 @@ def close_excel_file_if_open(file_path):
 
 
 
+# Decode a UTF-8 BOM before CSV parsing so a quoted first field starts with its quote.
+_CSV_ENCODING = "utf-8-sig"
+
+
 def prepare_source(
     columns_to_keep,
     date="",
@@ -210,15 +214,17 @@ def prepare_source(
     range_of_interest_end=-1,
     legacy_drop=False
 ):
+    # Let pandas preserve the encoding of streams opened by the caller.
+    encoding = _CSV_ENCODING if isinstance(base_path, (str, os.PathLike)) else None
     if legacy_drop:
         print("DBG: legacy drop logic ENABLED")
         prefix = f"{date}"
         postfix = postfix
         base_path = base_path
         if infer:
-            file = pandas.read_csv(base_path, sep=sep, on_bad_lines='warn')
+            file = pandas.read_csv(base_path, sep=sep, encoding=encoding, on_bad_lines='warn')
         else:
-            file = pandas.read_csv(base_path, sep=sep, header=header_start, on_bad_lines='warn')
+            file = pandas.read_csv(base_path, sep=sep, encoding=encoding, header=header_start, on_bad_lines='warn')
 
         raw_column_list = list(file.columns)
         target_list = []
@@ -240,10 +246,16 @@ def prepare_source(
         postfix = postfix
         base_path = base_path
         if infer:
-            file = pandas.read_csv(base_path, sep=sep, on_bad_lines='warn',engine='python',usecols=columns_to_keep)
+            file = pandas.read_csv(
+                base_path, sep=sep, encoding=encoding, on_bad_lines='warn',
+                engine='python', usecols=columns_to_keep,
+            )
             #print(file)
         else:
-            file = pandas.read_csv(base_path, sep=sep, header=header_start, on_bad_lines='warn',engine='python', usecols=columns_to_keep)
+            file = pandas.read_csv(
+                base_path, sep=sep, encoding=encoding, header=header_start, on_bad_lines='warn',
+                engine='python', usecols=columns_to_keep,
+            )
             #print(file)
 
         raw_column_list = list(file.columns)
@@ -510,7 +522,7 @@ def parse_from_excel(base_path, source_sheet, start_row, end_row, start_column, 
 def sniff_delimiter(
     f_or_path: Union[str, os.PathLike, IO[str]],
     sniff_candidates: Iterable[str],
-    encoding: str = "utf-8",
+    encoding: str = _CSV_ENCODING,
 ) -> Optional[str]:
     """Accepts either an open text handle or a path (.csv or .gz)."""
 
@@ -588,7 +600,7 @@ def tag_scanner_csv_helper_v5(
     *,
     exact: bool = False,
     case_sensitive: bool = False,
-    encoding: str = "utf-8",
+    encoding: str = _CSV_ENCODING,
     delimiter: Optional[str] = None,
     sniff: bool = True,
     sniff_candidates: Iterable[str] = (",", ";", "\t", "|", "^", "~"),
