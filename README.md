@@ -160,6 +160,28 @@ filtered = prepare_source(
 )
 ```
 
+## Choose the report date
+
+Existing calls to `get_date(path, sheet)` read A1 and return a `YYYY-MM-DD`
+string. A1 can contain an Excel date or year-first date text. A blank or
+invalid A1 raises `ValueError` identifying the workbook, sheet, and cell.
+For other text conventions, supply the source format explicitly.
+
+```python
+from ExcelCSVParseHelper import get_date, get_weekday
+
+report_date = get_date("report.xlsx", "Report", date_format="%d/%m/%Y")
+weekday = get_weekday(report_date)  # English abbreviation, e.g. "Fri"
+
+report_date = get_date(use_today=True)            # local date at call time
+report_date = get_date(date_value="2027-01-15")   # explicit report date
+```
+
+Either override skips the workbook, even when a path and sheet are supplied.
+Using both overrides together raises `ValueError`. Both helpers accept Python
+`date` and `datetime` values directly. For text, both accept the keyword
+`date_format`. Invalid weekday input still prints an error and returns `None`.
+
 ## Coordinate workbook updates
 
 The package installs `LockFileSemaphore` automatically. If several processes

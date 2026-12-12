@@ -391,38 +391,50 @@ def set_source(
     return {"file_path": file_path, "column_insert": column_to_insert}
 
 
-def get_date(file_path=None, sheet=None):
-    is_VBA=_should_keep_vba(file_path=file_path)
-    workbook = load_workbook(file_path, data_only=True, keep_vba= is_VBA, keep_links= True, rich_text=True)
-    sheet = workbook[sheet]
-    for row in sheet.iter_rows(
-        min_row=1, max_row=1, min_col=1, max_col=1, values_only=True
-    ):
-        date_object = row[0]
-        date_formatted = date_object.strftime("%Y-%m-%d")
-        workbook.close()
-        return date_formatted
+def _parse_date(value, date_format):
+    if isinstance(value, datetime.datetime):
+        return value.date()
+    if isinstance(value, datetime.date):
+        return value
+    if isinstance(value, str):
+        return datetime.datetime.strptime(value, date_format).date()
+    if value is None:
+        raise ValueError("date is blank")
+    raise ValueError(f"expected a date or date string, got {type(value).__name__}")
 
 
-def get_weekday(date=None):
+def get_date(file_path=None, sheet=None, *, use_today=False, date_value=None,
+             date_format="%Y-%m-%d"):
+    """Return YYYY-MM-DD from an explicit value, local today, or the sheet's A1."""
+    if use_today and date_value is not None:
+        raise ValueError("choose either use_today or date_value")
+    if use_today:
+        return datetime.date.today().isoformat()
+    if date_value is not None:
+        return _parse_date(date_value, date_format).isoformat()
+
+    if file_path is None or sheet is None:
+        raise ValueError("reading A1 requires both file_path and sheet")
+    workbook = load_workbook(file_path, data_only=True, keep_vba=_should_keep_vba(file_path),
+                             keep_links=True, rich_text=True)
     try:
-        weeekday_num = datetime.datetime.strptime(date, "%Y-%m-%d").weekday()
-        if weeekday_num == 0:
-            return "Mon"
-        elif weeekday_num == 1:
-            return "Tue"
-        elif weeekday_num == 2:
-            return "Wed"
-        elif weeekday_num == 3:
-            return "Thu"
-        elif weeekday_num == 4:
-            return "Fri"
-        elif weeekday_num == 5:
-            return "Sat"
-        elif weeekday_num == 6:
-            return "Sun"
-    except Exception as e:
-        print(f"error: {e}")
+        value = workbook[sheet]["A1"].value
+        try:
+            return _parse_date(value, date_format).isoformat()
+        except ValueError as exc:
+            raise ValueError(f"Invalid date in {file_path}, {sheet}!A1: {exc}") from exc
+    finally:
+        workbook.close()
+
+
+def get_weekday(date=None, *, date_format="%Y-%m-%d"):
+    """Return the English three-letter weekday, or print an error and return None."""
+    try:
+        day = _parse_date(date, date_format)
+    except (ValueError, TypeError) as exc:
+        print(f"error: {exc}")
+        return None
+    return ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[day.weekday()]
 
 
 def parse_range(
