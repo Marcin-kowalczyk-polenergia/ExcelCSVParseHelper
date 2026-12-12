@@ -218,6 +218,7 @@ def prepare_source(
     encoding = _CSV_ENCODING if isinstance(base_path, (str, os.PathLike)) else None
     if legacy_drop:
         print("DBG: legacy drop logic ENABLED")
+        prefix = f"{date}"
         if infer:
             file = pandas.read_csv(base_path, sep=sep, encoding=encoding, on_bad_lines='warn')
         else:
@@ -239,6 +240,7 @@ def prepare_source(
     else:
         print("DBG: legacy drop logic DISABLED")
         print(f"columns selected and available: {columns_to_keep}")
+        prefix = f"{date}"
         if infer:
             file = pandas.read_csv(
                 base_path, sep=sep, encoding=encoding, on_bad_lines='warn',
@@ -250,6 +252,7 @@ def prepare_source(
                 engine='python', usecols=columns_to_keep,
             )
 
+        raw_column_list = list(file.columns)
         if white_list:
             clean_file = file
         else:
