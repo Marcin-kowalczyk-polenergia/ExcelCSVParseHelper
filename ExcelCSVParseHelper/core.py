@@ -218,9 +218,6 @@ def prepare_source(
     encoding = _CSV_ENCODING if isinstance(base_path, (str, os.PathLike)) else None
     if legacy_drop:
         print("DBG: legacy drop logic ENABLED")
-        prefix = f"{date}"
-        postfix = postfix
-        base_path = base_path
         if infer:
             file = pandas.read_csv(base_path, sep=sep, encoding=encoding, on_bad_lines='warn')
         else:
@@ -242,26 +239,18 @@ def prepare_source(
     else:
         print("DBG: legacy drop logic DISABLED")
         print(f"columns selected and available: {columns_to_keep}")
-        prefix = f"{date}"
-        postfix = postfix
-        base_path = base_path
         if infer:
             file = pandas.read_csv(
                 base_path, sep=sep, encoding=encoding, on_bad_lines='warn',
                 engine='python', usecols=columns_to_keep,
             )
-            #print(file)
         else:
             file = pandas.read_csv(
                 base_path, sep=sep, encoding=encoding, header=header_start, on_bad_lines='warn',
                 engine='python', usecols=columns_to_keep,
             )
-            #print(file)
-
-        raw_column_list = list(file.columns)
 
         if white_list:
-            
             clean_file = file
         else:
             print(file)
@@ -558,21 +547,6 @@ def sniff_delimiter(
     except Exception:
         return None
 
-
-
-# def sniff_delimiter(f, sniff_candidates: Iterable[str]) -> Optional[str]:
-#     """
-#     Try to sniff a delimiter from the beginning of an open file handle.
-#     Returns the detected delimiter or None if sniffing fails.
-#     """
-#     pos = f.tell()
-#     sample = f.read(64 * 1024)  # up to ~64 KB
-#     f.seek(pos)
-#     try:
-#         dialect = csv.Sniffer().sniff(sample, delimiters="".join(sniff_candidates))
-#         return dialect.delimiter
-#     except Exception:
-#         return None
 
 def _open_text(path: str, *, encoding: str):
     """
