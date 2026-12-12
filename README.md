@@ -12,6 +12,18 @@ Requires Python 3.10 or later.
 python -m pip install ExcelCSVParseHelper
 ```
 
+## Upgrade notes for 1.2.6
+
+- `tag_scanner_csv_helper_v5` recognizes the `.gz` and `.gzip` suffixes
+  regardless of case. For example, it reads `cities.csv.GZ` and
+  `cities.csv.Gzip` as gzip-compressed CSV files.
+- On Windows, `close_excel_file_if_open(file_path)` saves and closes an
+  open workbook only when Excel's full path identifies the requested file.
+  For example, requesting `current/report.xlsx` leaves an open
+  `archive/report.xlsx` alone. Relative paths resolve from the current
+  working directory. The helper returns `True` when it closes the workbook
+  and `False` if it cannot verify a match or close it.
+
 ## Upgrade notes for 1.2.5
 
 **Check calls that specify more than one row before updating existing workbooks.**
