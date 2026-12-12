@@ -566,7 +566,7 @@ def _open_text(path: str, *, encoding: str):
     """
     Open plain text or gzip-compressed text transparently.
     """
-    if path.endswith((".gz", ".gzip")):
+    if path.lower().endswith((".gz", ".gzip")):
         return gzip.open(path, "rt", encoding=encoding, errors="replace", newline="")
     return open(path, "r", encoding=encoding, errors="replace", newline="")
 
