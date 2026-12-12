@@ -36,3 +36,11 @@ def test_blank_record(tmp_path):
     p = tmp_path / "short.csv"
     p.write_text("id,city\n\n1\n2,Ankara\n", encoding="utf-8")
     assert scan(str(p), "nka", columns=[1], delimiter=",") == 4
+
+
+@pytest.mark.parametrize("suffix", [".GZ", ".Gzip"])
+def test_compressed_suffix(tmp_path, suffix):
+    path = tmp_path / ("cities.csv" + suffix)
+    with gzip.open(path, "wt", encoding="utf-8", newline="") as stream:
+        stream.write("id,city\n1,Ankara\n")
+    assert scan(str(path), "Ankara", columns=[1], exact=True) == 2
