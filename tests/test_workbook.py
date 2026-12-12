@@ -1,5 +1,6 @@
 """Run from the kit root after installing the wheel."""
 import inspect
+import json
 from importlib.metadata import distribution
 from pathlib import Path
 
@@ -10,7 +11,9 @@ import ExcelCSVParseHelper as helper
 
 def test_installed_wheel():
     package = distribution("ExcelCSVParseHelper")
-    assert package.version == "1.2.5"
+    manifest = Path(__file__).resolve().parents[1] / ".release-please-manifest.json"
+    expected_version = json.loads(manifest.read_text(encoding="utf-8"))["."]
+    assert package.version == expected_version
     assert Path(helper.__file__).resolve() == Path(
         package.locate_file("ExcelCSVParseHelper/__init__.py")
     ).resolve()
