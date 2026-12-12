@@ -1,0 +1,9 @@
+{
+  "bootstrap-sha": "ab04f1613d914db76cc16e90035a55ebc01e8334a1a7cf213da58fa747275fa4",
+  "packages": {
+    ".": {
+      "release-type": "python",
+      "include-component-in-tag": false
+    }
+  }
+}
