@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="ExcelCSVParseHelper",
-    version="1.2.5",
+    version="1.2.6",
     author="Marcin Kowalczyk",
     description="Lightweight helper library for parsing and manipulating Excel and CSV files easily.",
     long_description=open("README.md", encoding="utf-8").read(),
