@@ -15,7 +15,7 @@ records. A blank or invalid report date in A1 raises `ValueError`.
 
 ## Installation
 
-Requires Python 3.10 or later.
+Requires Python 3.11 or later.
 
 ```bash
 python -m pip install ExcelCSVParseHelper
@@ -211,9 +211,13 @@ Using both overrides together raises `ValueError`. Both helpers accept Python
 
 ## Coordinate workbook updates
 
-The package installs `LockFileSemaphore` automatically. If several processes
-update a workbook, have each one use the same lock path around the entire
-read, edit and save operation. The writer does not acquire a lock automatically.
+The helper installs `LockFileSemaphore` automatically.
+Upgrade all processes sharing a lock together. Older clients may reclaim a
+live lock after 60 seconds, even when newer clients use a longer timeout.
+
+If several processes update a workbook, have each one use the same lock
+path around the entire read, edit and save operation. The writer does not
+acquire a lock automatically.
 
 ```python
 from LockFileSemaphore import FileLock
