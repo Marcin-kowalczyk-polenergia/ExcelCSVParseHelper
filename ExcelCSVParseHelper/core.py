@@ -282,7 +282,21 @@ def prepare_columns(column_name="", source=None, numeric = False, column_number=
     return values
 
 
-def build_dict(keys=None, values=None, header=None, include_header= False):
+def build_dict(keys=None, values=None, header=None, include_header=False, *, standalone=False):
+    """Map prepare_cells output by default, or pass exact keys with standalone=True.
+
+    Standalone mode requires one unique key per entry, including any header.
+    It leaves the supplied list of values intact.
+    """
+    if standalone:
+        entries = [header, *values] if include_header else values
+        result = {}
+        for key, value in zip(keys, entries, strict=True):
+            if key in result:
+                raise ValueError(f"duplicate key: {key}")
+            result[key] = value
+        return result
+
     column_dict = {}
     if include_header:
         values.insert(0, header)
@@ -391,38 +405,50 @@ def set_source(
     return {"file_path": file_path, "column_insert": column_to_insert}
 
 
-def get_date(file_path=None, sheet=None):
-    is_VBA=_should_keep_vba(file_path=file_path)
-    workbook = load_workbook(file_path, data_only=True, keep_vba= is_VBA, keep_links= True, rich_text=True)
-    sheet = workbook[sheet]
-    for row in sheet.iter_rows(
-        min_row=1, max_row=1, min_col=1, max_col=1, values_only=True
-    ):
-        date_object = row[0]
-        date_formatted = date_object.strftime("%Y-%m-%d")
-        workbook.close()
-        return date_formatted
+def _parse_date(value, date_format):
+    if value is None or value is pandas.NaT:
+        raise ValueError("date is blank")
+    if isinstance(value, datetime.datetime):
+        return value.date()
+    if isinstance(value, datetime.date):
+        return value
+    if isinstance(value, str):
+        return datetime.datetime.strptime(value, date_format).date()
+    raise ValueError(f"expected a date or date string, got {type(value).__name__}")
 
 
-def get_weekday(date=None):
+def get_date(file_path=None, sheet=None, *, use_today=False, date_value=None,
+             date_format="%Y-%m-%d"):
+    """Return YYYY-MM-DD from an explicit value, local today, or the sheet's A1."""
+    if use_today and date_value is not None:
+        raise ValueError("choose either use_today or date_value")
+    if use_today:
+        return datetime.date.today().isoformat()
+    if date_value is not None:
+        return _parse_date(date_value, date_format).isoformat()
+
+    if file_path is None or sheet is None:
+        raise ValueError("reading A1 requires both file_path and sheet")
+    workbook = load_workbook(file_path, data_only=True, keep_vba=_should_keep_vba(file_path),
+                             keep_links=True, rich_text=True)
     try:
-        weeekday_num = datetime.datetime.strptime(date, "%Y-%m-%d").weekday()
-        if weeekday_num == 0:
-            return "Mon"
-        elif weeekday_num == 1:
-            return "Tue"
-        elif weeekday_num == 2:
-            return "Wed"
-        elif weeekday_num == 3:
-            return "Thu"
-        elif weeekday_num == 4:
-            return "Fri"
-        elif weeekday_num == 5:
-            return "Sat"
-        elif weeekday_num == 6:
-            return "Sun"
-    except Exception as e:
-        print(f"error: {e}")
+        value = workbook[sheet]["A1"].value
+        try:
+            return _parse_date(value, date_format).isoformat()
+        except ValueError as exc:
+            raise ValueError(f"Invalid date in {file_path}, {sheet}!A1: {exc}") from exc
+    finally:
+        workbook.close()
+
+
+def get_weekday(date=None, *, date_format="%Y-%m-%d"):
+    """Return the English three-letter weekday, or print an error and return None."""
+    try:
+        day = _parse_date(date, date_format)
+    except (ValueError, TypeError) as exc:
+        print(f"error: {exc}")
+        return None
+    return ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[day.weekday()]
 
 
 def parse_range(
@@ -542,7 +568,7 @@ def sniff_delimiter(
         return _read_and_sniff(f_or_path)  # type: ignore[arg-type]
 
     # Case 2: a path -> open briefly just to sniff
-    path = str(f_or_path)
+    path = os.fspath(f_or_path)
     opener = gzip.open if path.lower().endswith((".gz", ".gzip")) else open
     try:
         with opener(path, "rt", encoding=encoding, newline="") as f:
@@ -551,10 +577,11 @@ def sniff_delimiter(
         return None
 
 
-def _open_text(path: str, *, encoding: str):
+def _open_text(path: str | os.PathLike[str], *, encoding: str):
     """
     Open plain text or gzip-compressed text transparently.
     """
+    path = os.fspath(path)
     if path.lower().endswith((".gz", ".gzip")):
         return gzip.open(path, "rt", encoding=encoding, errors="replace", newline="")
     return open(path, "r", encoding=encoding, errors="replace", newline="")
@@ -572,7 +599,7 @@ def _map_column_names(header: List[str], names: List[str]) -> List[int]:
         raise ValueError(f"Column(s) not found in header: {missing}") from e
 
 def tag_scanner_csv_helper_v5(
-    file_path: str,
+    file_path: str | os.PathLike[str],
     keyword: str,
     *,
     exact: bool = False,

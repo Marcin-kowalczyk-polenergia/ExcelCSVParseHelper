@@ -4,6 +4,15 @@ Read selected CSV columns, map their values to worksheet cells, and update
 existing Excel workbooks. You can also read worksheet ranges and split
 positive and negative values for further processing.
 
+## Upgrading directly from 1.2.3
+
+Check destination cells before writing to an existing template. With
+`skip_after_four=True`, later entries move to avoid overwriting each other.
+Explicit multi-row ranges now copy every row. To reproduce the old layout,
+see the 1.2.4 notes on `legacy_skip_mode` and the 1.2.5 notes on
+`ExcelCSVParseHelper.legacy`. CSV searches can now find matches after short
+records. A blank or invalid report date in A1 raises `ValueError`.
+
 ## Installation
 
 Requires Python 3.10 or later.
@@ -90,6 +99,24 @@ For applications that must reproduce the 1.2.3 layout, pass
 `legacy_skip_mode` defaults to `False` and has no effect when skipping
 is off. Calls that omit `skip_after_four` still use consecutive rows.
 
+## Map an explicit list of cells
+
+When you supply the exact cell addresses yourself, use `standalone=True`.
+Supply one unique key per value and one additional key for an included
+header. Duplicate keys and mismatched counts raise `ValueError`.
+
+```python
+from ExcelCSVParseHelper import build_dict
+
+values = [0, 12]
+cells = build_dict(["B1", "B2", "B3"], values, "MW", True, standalone=True)
+assert cells == {"B1": "MW", "B2": 0, "B3": 12}
+assert values == [0, 12]
+```
+
+For keys from `prepare_cells`, keep the default mode. It expects two extra
+addresses and inserts an included header into the supplied list.
+
 ## Write a CSV column to a workbook
 
 This example creates a temporary CSV and workbook, writes five values,
@@ -140,6 +167,9 @@ and sheet. The writer saves in place. Start with a copy of your template.
 If opening or saving fails, the writer prints a warning and returns.
 Verify the saved cells before relying on the result.
 
+The CSV scanner and delimiter lookup accept string paths and text filesystem
+paths such as `pathlib.Path`, including for gzip files.
+
 ## Select or exclude CSV columns
 
 For a semicolon-delimited file named `input.csv` with columns `value` and
@@ -156,6 +186,28 @@ filtered = prepare_source(
     white_list=False, columns_to_drop=["unit"]
 )
 ```
+
+## Choose the report date
+
+Existing calls to `get_date(path, sheet)` read A1 and return a `YYYY-MM-DD`
+string. A1 can contain an Excel date or year-first date text. A blank or
+invalid A1 raises `ValueError` identifying the workbook, sheet, and cell.
+For other text conventions, supply the source format explicitly.
+
+```python
+from ExcelCSVParseHelper import get_date, get_weekday
+
+report_date = get_date("report.xlsx", "Report", date_format="%d/%m/%Y")
+weekday = get_weekday(report_date)  # English abbreviation, e.g. "Fri"
+
+report_date = get_date(use_today=True)            # local date at call time
+report_date = get_date(date_value="2027-01-15")   # explicit report date
+```
+
+Either override skips the workbook, even when a path and sheet are supplied.
+Using both overrides together raises `ValueError`. Both helpers accept Python
+`date` and `datetime` values directly. For text, both accept the keyword
+`date_format`. Invalid weekday input still prints an error and returns `None`.
 
 ## Coordinate workbook updates
 
