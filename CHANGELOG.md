@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/compare/v1.2.7...v1.3.0) (2026-12-13)
+
+
+### Features
+
+* support explicit report dates and CSV filesystem paths ([#9](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/issues/9)) ([20bd7ff](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/commit/20bd7ff986dc97aaf348f8aa811c2b24da2b0ecf66026857f1468d44f3d3f774))
+
 ## [1.2.7](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/compare/v1.2.6...v1.2.7) (2026-12-12)
 
 
