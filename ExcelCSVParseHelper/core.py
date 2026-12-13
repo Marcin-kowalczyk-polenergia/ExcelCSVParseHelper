@@ -46,17 +46,11 @@ def _should_keep_vba(file_path: str) -> bool:
     except Exception:
         return False
 
-def insert_data_to_excel(file_path, data, sheet_arg=None):
-    """
-    Inserts numerical data into specific cells in the Excel file.
+def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: bool = False) -> bool:
+    """Write a mapping of cell addresses to values on an existing worksheet.
 
-    Parameters:
-    - file_path: Path to the Excel file.
-    - data: Dictionary where keys are cell addresses (e.g., "A1") and values are the numerical data to insert.
-
-    Notes:
-    - Best-effort: if the workbook cannot be opened/saved (e.g., locked by another process),
-      this function will not raise; it will print a warning and return.
+    Return True after saving. On failure, print a warning and return False
+    unless raise_on_error=True, in which case the original exception propagates.
     """
     wb = None
     is_VBA=_should_keep_vba(file_path=file_path)
@@ -69,13 +63,17 @@ def insert_data_to_excel(file_path, data, sheet_arg=None):
 
         # Save changes
         wb.save(file_path)
-        print(f"Data inserted successfully to: {file_path} into {sheet_arg}")
     except Exception as e:
+        if raise_on_error:
+            raise
         print(
             f"WARNING: insert_data_to_excel could not update '{file_path}'. "
-            "If the file is open/locked, close it manually and retry. "
-            f"Details: {e}"
+            f"{type(e).__name__}: {e}"
         )
+        return False
+    else:
+        print(f"Data inserted successfully to: {file_path} into {sheet_arg}")
+        return True
     finally:
         try:
             if wb is not None:
