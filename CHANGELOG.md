@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.1](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/compare/v1.3.0...v1.3.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* align package metadata, Python requirements and LockFileSemaphore dependency ([1f323a9](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/commit/1f323a9b97fd96b205a996c2c3d042cd1b236f770e61ea00fd0930d05062dc23))
+
 ## [1.3.0](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/compare/v1.2.7...v1.3.0) (2026-12-13)
 
 
