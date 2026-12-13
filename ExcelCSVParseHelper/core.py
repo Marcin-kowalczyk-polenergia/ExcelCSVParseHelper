@@ -282,7 +282,21 @@ def prepare_columns(column_name="", source=None, numeric = False, column_number=
     return values
 
 
-def build_dict(keys=None, values=None, header=None, include_header= False):
+def build_dict(keys=None, values=None, header=None, include_header=False, *, standalone=False):
+    """Map prepare_cells output by default, or pass exact keys with standalone=True.
+
+    Standalone mode requires one unique key per entry, including any header.
+    It leaves the supplied list of values intact.
+    """
+    if standalone:
+        entries = [header, *values] if include_header else values
+        result = {}
+        for key, value in zip(keys, entries, strict=True):
+            if key in result:
+                raise ValueError(f"duplicate key: {key}")
+            result[key] = value
+        return result
+
     column_dict = {}
     if include_header:
         values.insert(0, header)
@@ -392,14 +406,14 @@ def set_source(
 
 
 def _parse_date(value, date_format):
+    if value is None or value is pandas.NaT:
+        raise ValueError("date is blank")
     if isinstance(value, datetime.datetime):
         return value.date()
     if isinstance(value, datetime.date):
         return value
     if isinstance(value, str):
         return datetime.datetime.strptime(value, date_format).date()
-    if value is None:
-        raise ValueError("date is blank")
     raise ValueError(f"expected a date or date string, got {type(value).__name__}")
 
 

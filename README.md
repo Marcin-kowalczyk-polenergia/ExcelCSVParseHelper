@@ -4,6 +4,15 @@ Read selected CSV columns, map their values to worksheet cells, and update
 existing Excel workbooks. You can also read worksheet ranges and split
 positive and negative values for further processing.
 
+## Upgrading directly from 1.2.3
+
+Check destination cells before writing to an existing template. With
+`skip_after_four=True`, later entries move to avoid overwriting each other.
+Explicit multi-row ranges now copy every row. To reproduce the old layout,
+see the 1.2.4 notes on `legacy_skip_mode` and the 1.2.5 notes on
+`ExcelCSVParseHelper.legacy`. CSV searches can now find matches after short
+records. A blank or invalid report date in A1 raises `ValueError`.
+
 ## Installation
 
 Requires Python 3.10 or later.
@@ -89,6 +98,24 @@ For applications that must reproduce the 1.2.3 layout, pass
 `prepare_cells`. **This can silently discard values.** The keyword-only
 `legacy_skip_mode` defaults to `False` and has no effect when skipping
 is off. Calls that omit `skip_after_four` still use consecutive rows.
+
+## Map an explicit list of cells
+
+When you supply the exact cell addresses yourself, use `standalone=True`.
+Supply one unique key per value and one additional key for an included
+header. Duplicate keys and mismatched counts raise `ValueError`.
+
+```python
+from ExcelCSVParseHelper import build_dict
+
+values = [0, 12]
+cells = build_dict(["B1", "B2", "B3"], values, "MW", True, standalone=True)
+assert cells == {"B1": "MW", "B2": 0, "B3": 12}
+assert values == [0, 12]
+```
+
+For keys from `prepare_cells`, keep the default mode. It expects two extra
+addresses and inserts an included header into the supplied list.
 
 ## Write a CSV column to a workbook
 

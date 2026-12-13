@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from unittest.mock import patch
 
+import pandas
 from openpyxl import Workbook, load_workbook
 import pytest
 
@@ -60,3 +61,9 @@ def test_overrides_skip_workbook(tmp_path):
 def test_invalid_weekday_preserves_fallback(capsys):
     assert get_weekday("05/04/2027") is None
     assert "error:" in capsys.readouterr().out
+
+
+def test_missing_pandas_date():
+    assert get_weekday(pandas.NaT) is None
+    with pytest.raises(ValueError, match="date is blank"):
+        get_date(date_value=pandas.NaT)
