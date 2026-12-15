@@ -89,3 +89,56 @@ def test_sniff_filesystem_path_protocol(signed_csv):
             return signed_csv
 
     assert sniff_delimiter(SourcePath(), [",", ";"]) == ","
+
+
+def test_one_column_through_to_workbook_stream():
+    from io import BytesIO, StringIO
+    from openpyxl import Workbook, load_workbook
+    from ExcelCSVParseHelper import set_source, insert_data_to_excel
+
+    stream = BytesIO()
+    book = Workbook()
+    book.save(stream)
+    book.close()
+    result = set_source(["value"], file_path=stream, prefix_letter="A",
+                        start_int=0, column_target="value", base_path=StringIO("value\n10\n20\n"))
+    assert result["file_path"] is stream
+    assert insert_data_to_excel(stream, result["column_insert"], "Sheet", raise_on_error=True)
+    saved = load_workbook(stream)
+    try:
+        assert [saved.active[key].value for key in ("A1", "A2")] == [10, 20]
+    finally:
+        saved.close()
+
+
+@pytest.mark.parametrize("delimiter", [",", ";", "\t", "|", ":"])
+def test_infer_two_columns(tmp_path, delimiter):
+    path = tmp_path / "input.csv.gz"
+    with gzip.open(path, "wt", encoding="utf-8-sig") as out:
+        out.write(f'value{delimiter}unit\n10{delimiter}MW\n20{delimiter}kW\n')
+    frame = prepare_source(None, base_path=path)
+    assert frame.to_dict("list") == {"value": [10, 20], "unit": ["MW", "kW"]}
+
+
+def test_infer_from_forward_only_text():
+    from io import StringIO, UnsupportedOperation
+
+    class ForwardOnly(StringIO):
+        def seek(self, *args):
+            raise UnsupportedOperation("seek")
+
+    source = ForwardOnly('ignored\n\nvalue\n"Warsaw, Poland"\nGdansk\n')
+    source.readline()
+    frame = prepare_source(None, base_path=source, white_list=False)
+    assert frame.to_dict("list") == {"value": ["Warsaw, Poland", "Gdansk"]}
+    assert not source.closed
+
+
+def test_set_source_keeps_destination_path_string(tmp_path):
+    from io import StringIO
+    from ExcelCSVParseHelper import set_source
+
+    path = tmp_path / "report.xlsx"
+    result = set_source(["value"], file_path=path, prefix_letter="A",
+                        column_target="value", base_path=StringIO("value\n10\n"))
+    assert result["file_path"] == str(path)

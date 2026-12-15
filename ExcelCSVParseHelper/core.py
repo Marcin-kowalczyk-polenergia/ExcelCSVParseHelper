@@ -9,7 +9,8 @@ import math
 import warnings
 import platform
 import subprocess
-from io import BufferedRandom, BytesIO, FileIO
+from io import BufferedRandom, BytesIO, FileIO, TextIOBase
+from itertools import chain
 from tempfile import TemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile
 from openpyxl.writer.excel import ExcelWriter
@@ -310,6 +311,41 @@ def close_excel_file_if_open(file_path):
 _CSV_ENCODING = "utf-8-sig"
 
 
+class _CSVLines(TextIOBase):
+    """Replay sampled lines to pandas' line-oriented Python parser."""
+
+    def __init__(self, prefix, stream):
+        self.lines = chain(prefix, stream)
+
+    def __iter__(self):
+        return self.lines
+
+
+def _read_source_csv(source, sep, encoding, **options):
+    if sep is not None:
+        return pandas.read_csv(source, sep=sep, encoding=encoding, **options)
+
+    # Use pandas' opener for the same compression, encoding and ownership rules.
+    with pandas.io.common.get_handle(source, "r", encoding=encoding, compression="infer") as handles:
+        stream = handles.handle
+        header = next((line for line in stream if line.strip()), "")
+        next_line = next(stream, "")
+        sample = header.lstrip("\ufeff")
+        try:
+            delimiter = csv.Sniffer().sniff(sample, delimiters=",;\t|^~").delimiter
+        except csv.Error:
+            # One record alone makes Sniffer guess a letter in "value".
+            # Keep other punctuation separators when the data supports them.
+            try:
+                delimiter = csv.Sniffer().sniff(sample + next_line).delimiter
+            except csv.Error:
+                delimiter = ","
+            if delimiter.isalnum() or delimiter in ('"', "_"):
+                delimiter = ","
+        lines = _CSVLines((line for line in (header, next_line) if line), stream)
+        return pandas.read_csv(lines, sep=delimiter, **options)
+
+
 def prepare_source(
     columns_to_keep,
     date="",
@@ -351,16 +387,10 @@ def prepare_source(
         print("DBG: legacy drop logic DISABLED")
         print(f"columns selected and available: {columns_to_keep}")
         prefix = f"{date}"
-        if infer:
-            file = pandas.read_csv(
-                base_path, sep=sep, encoding=encoding, on_bad_lines='warn',
-                engine='python', usecols=columns_to_keep,
-            )
-        else:
-            file = pandas.read_csv(
-                base_path, sep=sep, encoding=encoding, header=header_start, on_bad_lines='warn',
-                engine='python', usecols=columns_to_keep,
-            )
+        file = _read_source_csv(
+            base_path, sep, encoding, header="infer" if infer else header_start,
+            on_bad_lines="warn", engine="python", usecols=columns_to_keep,
+        )
 
         raw_column_list = list(file.columns)
         if white_list:
@@ -504,8 +534,10 @@ def set_source(
     after every four entries, counting an included header as the first.
     legacy_skip_mode=True restores 1.2.3 overwrites only when skipping.
     """
-    raw_path = r"{}".format(file_path)
-    file_path = raw_path
+    if isinstance(file_path, (str, os.PathLike)):
+        file_path = os.fspath(file_path)
+    elif not hasattr(file_path, "write"):
+        file_path = str(file_path)
     clean_file = prepare_source(
         date=date_target,
         postfix=postfix,

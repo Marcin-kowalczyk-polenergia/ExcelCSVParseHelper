@@ -179,6 +179,8 @@ For a seekable binary stream such as `BytesIO`, the helper writes the new
 workbook to a temporary file before copying it back in chunks. If a cell
 cannot be serialized, the stream retains its original contents. A failure
 while writing back to the destination can leave it partially updated.
+`set_source` passes a destination workbook stream through in its returned
+`file_path`, so the mapping can be written back to that same stream.
 Open an existing workbook in `r+b` mode when passing a file handle. Custom
 streams must overwrite at the current seek position. Append mode is unsupported.
 Append mode forces writes to the end of the file, so the helper rejects it.
@@ -211,6 +213,11 @@ or splitter to change only the values returned to your code.
 
 The CSV scanner and delimiter lookup accept string paths and text filesystem
 paths such as `pathlib.Path`, including for gzip files.
+
+With the default parser, omitting `sep` supports ordinary single-column
+files such as a `value` header followed by one number per line. Supply
+`sep` explicitly when field text makes the separator ambiguous or when
+your file uses a letter, digit, or underscore as its separator.
 
 For a semicolon-delimited file named `input.csv` with columns `value` and
 `unit`, either call below returns a DataFrame containing only `value`.
