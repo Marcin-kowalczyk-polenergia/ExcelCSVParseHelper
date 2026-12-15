@@ -3,6 +3,7 @@ import os
 import datetime
 import csv
 import gzip
+import math
 import platform
 import subprocess
 from io import BytesIO
@@ -356,9 +357,11 @@ def check_isnumber(value=None):
     
     if isinstance(value, str):
         try:
-            return float(value.replace(",", "."))
+            number = float(value.replace(",", "."))
         except ValueError:
             return value
+        # openpyxl writes non-finite numbers as blank cells.
+        return number if math.isfinite(number) else value
     
     return value
 
