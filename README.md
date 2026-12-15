@@ -162,20 +162,52 @@ with TemporaryDirectory() as folder:
         book.close()
 ```
 
-For your own files, supply the full CSV path and an existing workbook
-and sheet. The writer saves in place. Start with a copy of your template.
+### Save results and text limits
 
-`insert_data_to_excel` now returns `True` after saving. On failure it prints
-a warning and returns `False`. Pass `raise_on_error=True` to raise the original
-exception instead. Earlier versions returned `None`. Calls that ignore the
-return value need no changes.
+Pass an existing workbook and worksheet name to `insert_data_to_excel`.
+It returns `True` after saving. If the write fails, it prints a warning and
+returns `False`. Use `raise_on_error=True` to receive the original exception.
+Versions before 1.3.2 returned `None`.
 
-Verify the saved cells before relying on the result.
+A successful save can still shorten a text cell. Exactly 32,767 characters
+fit. For longer text, the helper emits a `UserWarning` naming the worksheet,
+cell, and original length. With Python's default warning filters, the first
+32,767 characters are saved and the call returns `True`, including when
+`raise_on_error=True`.
+
+For a seekable binary stream such as `BytesIO`, the helper writes the new
+workbook to a temporary file before copying it back in chunks. If a cell
+cannot be serialized, the stream retains its original contents. A failure
+while writing back to the destination can leave it partially updated.
+
+### NaN in workbook cells and numeric lists
+
+Since 1.3.3, writing the string `"NaN"` to a cell and reading it with
+`parse_range` preserves the text. When reading a CSV, pandas can interpret
+the same token as a missing value before it reaches the workbook writer.
+
+Both sign splitters keep one output entry per input. Numeric NaN and text
+such as `"NaN"`, `"+nan"`, and `" -NaN "` contribute zero to both lists.
+For example, `split_positives([-2, "NaN", 3])` returns `[0, 0, 3]`, and
+`split_negatives([-2, "NaN", 3])` returns `[-2, 0, 0]`.
+
+To use numeric zero for **all three non-finite values** (NaN, positive infinity,
+and negative infinity), pass `zero_nonfinite=True` at the operation where you
+want the conversion. For example, `insert_data_to_excel(path, cells, "Data",
+zero_nonfinite=True)` writes zero for numeric infinities, text such as
+`" -INF "`, and text such as `"1e999"` that overflows to infinity. This also
+works for numeric NaN produced during CSV import. A genuinely empty Excel cell
+still reads as empty and is skipped by `parse_range`.
+
+The same keyword is available on `check_isnumber`, `parse_range`,
+`parse_from_excel`, both sign splitters, and `split_on_header`. It defaults
+to `False`. Use it on the writer to change what is stored, or on a reader
+or splitter to change only the values returned to your code.
+
+## Select or exclude CSV columns
 
 The CSV scanner and delimiter lookup accept string paths and text filesystem
 paths such as `pathlib.Path`, including for gzip files.
-
-## Select or exclude CSV columns
 
 For a semicolon-delimited file named `input.csv` with columns `value` and
 `unit`, either call below returns a DataFrame containing only `value`.

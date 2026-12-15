@@ -101,3 +101,113 @@ def test_saved_cells(tmp_path, skip, legacy, start, header):
         assert [wb.active[f"AA{i}"].value for i in range(1, 21)] == expected
     finally:
         wb.close()
+
+
+@pytest.mark.parametrize(("split", "expected"), [
+    (helper.split_positives, [0, 0, 0, 0, 0, 3]),
+    (helper.split_negatives, [-2, 0, 0, 0, 0, 0]),
+])
+def test_split_handles_numeric_and_text_nan(split, expected):
+    assert split([-2, float("nan"), "NaN", " +nAn ", "-NAN", 3]) == expected
+    with pytest.raises(TypeError):
+        split(["unknown"])
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_bad_stream_save_preserves_original(strict):
+    from datetime import datetime, timezone
+    from io import BytesIO
+
+    stream = BytesIO()
+    Workbook().save(stream)
+    original = stream.getvalue()
+    data = {"A1": datetime(2026, 1, 1, tzinfo=timezone.utc)}
+    if strict:
+        with pytest.raises(TypeError, match="(?i)timezone"):
+            helper.insert_data_to_excel(stream, data, "Sheet", raise_on_error=True)
+    else:
+        assert helper.insert_data_to_excel(stream, data, "Sheet") is False
+    assert stream.getvalue() == original
+
+
+def test_stream_rewrite_replaces_old_archive():
+    from io import BytesIO
+    from random import Random
+    from string import ascii_letters
+
+    class ShortWriteStream(BytesIO):
+        def write(self, block):
+            assert len(block) <= 64 * 1024
+            return super().write(block[:8192])
+
+    source = BytesIO()
+    book = Workbook()
+    rng = Random(783)
+    for i in range(1, 81):
+        book.active.cell(i, 1, "".join(rng.choices(ascii_letters, k=2000)))
+    book.save(source)
+    stream = ShortWriteStream(source.getvalue())
+    assert helper.insert_data_to_excel(stream, {"B1": 47}, "Sheet", raise_on_error=True)
+    saved = load_workbook(stream)
+    try:
+        assert saved.active["B1"].value == 47
+    finally:
+        saved.close()
+    assert helper.insert_data_to_excel(stream, {f"A{i}": None for i in range(1, 81)}, "Sheet")
+    end_of_write = stream.tell()
+    assert len(stream.getvalue()) == end_of_write < len(source.getvalue())
+    saved = load_workbook(stream)
+    try:
+        assert saved.active["A1"].value is None
+        assert saved.active["B1"].value == 47
+    finally:
+        saved.close()
+
+
+@pytest.mark.parametrize("size", [32766, 32767, 32768])
+@pytest.mark.parametrize("strict", [False, True])
+def test_excel_text_limit_warns_only_on_truncation(tmp_path, size, strict):
+    import warnings
+
+    path = tmp_path / "report.xlsx"
+    Workbook().save(path)
+    text = "x" * size
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", UserWarning)
+        assert helper.insert_data_to_excel(path, {"B2": text}, "Sheet", raise_on_error=strict)
+    messages = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
+    if size > 32767:
+        assert len(messages) == 1
+        assert "Sheet!B2" in messages[0]
+        assert "32,768" in messages[0] and "32,767" in messages[0]
+    else:
+        assert messages == []
+    book = load_workbook(path)
+    try:
+        assert book.active["B2"].value == text[:32767]
+    finally:
+        book.close()
+
+
+def test_zero_nonfinite_write_and_split(tmp_path):
+    from decimal import Decimal
+
+    path = tmp_path / "report.xlsx"
+    Workbook().save(path)
+    values = [float("nan"), float("inf"), float("-inf"), " +NaN ", "+Infinity",
+              " -INF ", "1e999", Decimal("-Infinity")]
+    data = {f"A{i}": value for i, value in enumerate(values, 1)}
+    data.update(B1="2,45", B2="offline")
+    assert helper.insert_data_to_excel(path, data, "Sheet", zero_nonfinite=True)
+    saved = load_workbook(path)
+    try:
+        assert [saved.active[key].value for key in data] == [0] * len(values) + [2.45, "offline"]
+    finally:
+        saved.close()
+    split = helper.split_on_header("MW", "MW", [*values, -2, 3], zero_nonfinite=True)
+    assert split["positive_list"] == [0] * len(values) + [0, 3]
+    assert split["negative_list"] == [0] * len(values) + [-2, 0]
+    assert helper.split_positives([float("inf")]) == [float("inf")]
+    assert helper.split_negatives([float("-inf")]) == [float("-inf")]
+    with pytest.raises(TypeError):
+        helper.split_positives(["offline"], zero_nonfinite=True)

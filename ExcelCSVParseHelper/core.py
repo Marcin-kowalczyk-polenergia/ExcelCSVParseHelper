@@ -1,12 +1,18 @@
 import pandas
 import os
 import datetime
+from decimal import Decimal
+from numbers import Integral, Real
 import csv
 import gzip
 import math
+import warnings
 import platform
 import subprocess
 from io import BytesIO
+from tempfile import TemporaryFile
+from zipfile import ZIP_DEFLATED, ZipFile
+from openpyxl.writer.excel import ExcelWriter
 from openpyxl import load_workbook
 from typing import Optional, Iterable, List, Union, IO
 
@@ -57,7 +63,10 @@ def _report_write(message: str) -> None:
         pass
 
 
-def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: bool = False) -> bool:
+_EXCEL_CELL_TEXT_LIMIT = 32767
+
+
+def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: bool = False, zero_nonfinite=False) -> bool:
     """Write a mapping of cell addresses to values on an existing worksheet.
 
     Return True after saving. On failure, print a warning and return False
@@ -70,7 +79,15 @@ def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: boo
         sheet = wb[sheet_arg]
 
         for cell, value in data.items():
-            sheet[cell] = check_isnumber(value)
+            value = check_isnumber(value, zero_nonfinite=zero_nonfinite)
+            if isinstance(value, str) and len(value) > _EXCEL_CELL_TEXT_LIMIT:
+                warnings.warn(
+                    f"{sheet.title}!{cell} contains {len(value):,} characters. "
+                    f"Excel cell text will be truncated to {_EXCEL_CELL_TEXT_LIMIT:,} characters.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            sheet[cell] = value
 
         if isinstance(file_path, (str, os.PathLike)):
             # openpyxl can reject a value after truncating the destination.
@@ -80,7 +97,30 @@ def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: boo
             with open(file_path, "wb") as output:
                 output.write(buffer.getbuffer())
         else:
-            wb.save(file_path)
+            # Serialize before touching the caller's stream. A disk-backed stage
+            # avoids keeping an additional workbook-sized buffer in Python memory.
+            with TemporaryFile() as staged:
+                # Close the ZIP even if a cell fails serialization.
+                with ZipFile(staged, "w", ZIP_DEFLATED, allowZip64=True) as archive:
+                    wb.properties.modified = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+                    ExcelWriter(wb, archive).write_data()
+                size = staged.seek(0, os.SEEK_END)
+                staged.seek(0)
+                file_path.seek(0, os.SEEK_END)
+                old_size = file_path.tell()
+                truncate = getattr(file_path, "truncate", None)
+                if old_size > size and not callable(truncate):
+                    raise OSError("Workbook stream must support truncation to shrink")
+                file_path.seek(0)
+                while chunk := staged.read(64 * 1024):
+                    pending = memoryview(chunk)
+                    while pending:
+                        written = file_path.write(pending)
+                        if written is None or not 0 < written <= len(pending):
+                            raise OSError("Incomplete workbook stream write")
+                        pending = pending[written:]
+                if old_size > size:
+                    truncate(size)
     except Exception as e:
         if raise_on_error:
             raise
@@ -350,10 +390,24 @@ def prepare_cells(prefix="A", leng=-1, start=1, skip_after_four=False, *, legacy
     return cells
 
 
-def check_isnumber(value=None):
+def _zero_if_nonfinite(value):
+    if isinstance(value, str):
+        try:
+            number = float(value.replace(",", "."))
+        except ValueError:
+            return value
+        return value if math.isfinite(number) else 0
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else 0
+    if isinstance(value, Real) and not isinstance(value, Integral) and not math.isfinite(value):
+        return 0
+    return value
 
+
+def check_isnumber(value=None, *, zero_nonfinite=False):
     if isinstance(value, (int, float)):
-        return float(value)
+        number = float(value)
+        return 0 if zero_nonfinite and not math.isfinite(number) else number
     
     if isinstance(value, str):
         try:
@@ -361,9 +415,11 @@ def check_isnumber(value=None):
         except ValueError:
             return value
         # openpyxl writes non-finite numbers as blank cells.
-        return number if math.isfinite(number) else value
+        if math.isfinite(number):
+            return number
+        return 0 if zero_nonfinite else value
     
-    return value
+    return _zero_if_nonfinite(value) if zero_nonfinite else value
 
 
 def set_source(
@@ -476,6 +532,7 @@ def parse_range(
     end_row=None,
     start_column=None,
     end_column=None,
+    *, zero_nonfinite=False,
 ):
     """Read non-None cells left to right, then down. Omit end_row for one row."""
     if end_row is None:
@@ -491,24 +548,34 @@ def parse_range(
             min_row=start_row, max_row=end_row,
             min_col=start_column, max_col=end_column, values_only=True,
         ):
-            cell_values.extend(check_isnumber(cell) for cell in row if cell is not None)
+            cell_values.extend(check_isnumber(cell, zero_nonfinite=zero_nonfinite) for cell in row if cell is not None)
         return cell_values
     finally:
         workbook.close()
 
 
-def split_positives(numbers= None):
+def _split_value(value, zero_nonfinite):
+    if zero_nonfinite:
+        return _zero_if_nonfinite(value)
+    if isinstance(value, str) and value.strip().lower() in {"nan", "+nan", "-nan"}:
+        return 0
+    return value
+
+
+def split_positives(numbers= None, *, zero_nonfinite=False):
     positives= []
-    for x in numbers:
+    for value in numbers:
+        x = _split_value(value, zero_nonfinite)
         if x >= 0:
             positives.append(x)
         else:
             positives.append(0)
     return positives
 
-def split_negatives(numbers= None):
+def split_negatives(numbers= None, *, zero_nonfinite=False):
     negatives= []
-    for x in numbers:
+    for value in numbers:
+        x = _split_value(value, zero_nonfinite)
         if x <= 0:
             negatives.append(x)
         else:
@@ -516,11 +583,11 @@ def split_negatives(numbers= None):
     return negatives
 
 
-def split_on_header(header= None, target_header=None, source_list= None):
+def split_on_header(header= None, target_header=None, source_list= None, *, zero_nonfinite=False):
     if header== target_header:
 
-        positive_list= split_positives(source_list)
-        negative_list= split_negatives(source_list)
+        positive_list= split_positives(source_list, zero_nonfinite=zero_nonfinite)
+        negative_list= split_negatives(source_list, zero_nonfinite=zero_nonfinite)
 
         return {"positive_list": positive_list, "negative_list": negative_list}
     
@@ -533,7 +600,7 @@ def parse_split_lists(positive_sign= None, input= None):
         return input["negative_list"]
 
 
-def parse_from_excel(base_path, source_sheet, start_row, end_row, start_column, end_column, file_path, header, include_header, prefix_letter, start_int):
+def parse_from_excel(base_path, source_sheet, start_row, end_row, start_column, end_column, file_path, header, include_header, prefix_letter, start_int, *, zero_nonfinite=False):
     
     values = []
     
@@ -543,7 +610,8 @@ def parse_from_excel(base_path, source_sheet, start_row, end_row, start_column, 
     start_row=start_row,
     end_row=end_row,
     start_column=start_column,
-    end_column=end_column
+    end_column=end_column,
+    zero_nonfinite=zero_nonfinite,
     )
     
     values_len= len(values)
