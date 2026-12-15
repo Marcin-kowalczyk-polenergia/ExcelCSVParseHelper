@@ -71,6 +71,45 @@ def _report_write(message: str) -> None:
 _EXCEL_CELL_TEXT_LIMIT = 32767
 
 
+def _check_windows_overwrite(raw, old_size):
+    """Check a Windows disk descriptor before copying back a staged workbook."""
+    import msvcrt
+    import pywintypes
+    import win32con
+    import win32file
+
+    fd = raw.fileno()
+    handle = msvcrt.get_osfhandle(fd)
+    boundary = pywintypes.OVERLAPPED()
+    boundary.Offset = old_size & 0xFFFFFFFF
+    boundary.OffsetHigh = old_size >> 32
+    # A shared Windows byte-range lock denies even our own writes at EOF.
+    win32file.LockFileEx(handle, win32con.LOCKFILE_FAIL_IMMEDIATELY, 1, 0, boundary)
+    try:
+        if os.fstat(fd).st_size != old_size:
+            raise OSError("Workbook size changed before overwrite")
+        raw.seek(0)
+        first = raw.read(1)
+        if len(first) != 1:
+            raise OSError("Cannot read the original workbook prefix")
+        raw.seek(0)
+        try:
+            # Write the identical byte, unbuffered. Append attempts hit the
+            # locked boundary and cannot leave a pending write in Python.
+            written = raw.write(first)
+        except PermissionError as exc:
+            if raw.tell() == old_size:
+                raise ValueError("Cannot update a workbook in append mode; open it with 'r+b'") from exc
+            raise
+        if written != 1 or raw.tell() != 1:
+            raise OSError("Workbook descriptor does not support positional writes")
+    finally:
+        try:
+            raw.seek(old_size)
+        finally:
+            win32file.UnlockFileEx(handle, 1, 0, boundary)
+
+
 def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: bool = False, zero_nonfinite=False) -> bool:
     """Write a mapping of cell addresses to values on an existing worksheet.
 
@@ -124,6 +163,8 @@ def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: boo
                 truncate = getattr(file_path, "truncate", None)
                 if old_size > size and not callable(truncate):
                     raise OSError("Workbook stream must support truncation to shrink")
+                if _IS_WINDOWS and type(raw) is FileIO:
+                    _check_windows_overwrite(raw, old_size)
                 file_path.seek(0)
                 while chunk := staged.read(64 * 1024):
                     pending = memoryview(chunk)

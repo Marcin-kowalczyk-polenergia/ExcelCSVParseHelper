@@ -240,7 +240,6 @@ def test_append_mode_preserves_original_workbook(tmp_path, strict, capsys):
         saved.close()
 
 
-@pytest.mark.skipif(os.name != "posix", reason="checks POSIX descriptor flags")
 @pytest.mark.parametrize("buffering", [0, 8192])
 @pytest.mark.parametrize("strict", [False, True])
 def test_hidden_append_descriptor_preserves_bytes(tmp_path, strict, buffering):
@@ -257,6 +256,22 @@ def test_hidden_append_descriptor_preserves_bytes(tmp_path, strict, buffering):
         else:
             assert helper.insert_data_to_excel(stream, {"A1": 47}, "Sheet") is False
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("buffering", [0, 8192])
+def test_read_write_descriptor_updates_and_reopens(tmp_path, buffering):
+    path = tmp_path / "report.xlsx"
+    book = Workbook()
+    book.save(path)
+    book.close()
+    with os.fdopen(os.open(path, os.O_RDWR), "r+b", buffering) as stream:
+        assert helper.insert_data_to_excel(stream, {"A1": 47}, "Sheet", raise_on_error=True)
+        assert not stream.closed
+    saved = load_workbook(path)
+    try:
+        assert saved.active["A1"].value == 47
+    finally:
+        saved.close()
 
 
 def test_spooled_workbook_stays_in_memory():
