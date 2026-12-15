@@ -215,9 +215,9 @@ The CSV scanner and delimiter lookup accept string paths and text filesystem
 paths such as `pathlib.Path`, including for gzip files.
 
 With the default parser, omitting `sep` supports ordinary single-column
-files such as a `value` header followed by one number per line. Supply
-`sep` explicitly when field text makes the separator ambiguous or when
-your file uses a letter, digit, or underscore as its separator.
+files such as a `value` header followed by one number per line. Letters,
+digits and underscores can also be inferred as separators when the header
+and sampled records split consistently. Pass `sep` explicitly for ambiguous input.
 
 For a semicolon-delimited file named `input.csv` with columns `value` and
 `unit`, either call below returns a DataFrame containing only `value`.

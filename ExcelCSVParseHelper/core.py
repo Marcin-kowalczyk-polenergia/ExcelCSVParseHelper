@@ -5,6 +5,7 @@ from decimal import Decimal
 from numbers import Rational, Real
 import csv
 import gzip
+import string
 import math
 import warnings
 import platform
@@ -321,6 +322,28 @@ class _CSVLines(TextIOBase):
         return self.lines
 
 
+def _source_delimiter(lines):
+    header = lines[0].lstrip("\ufeff")
+    sample = [header, *lines[1:]]
+    # Prefer the historical header guess when the records support it. A
+    # delimiter inside a quoted field does not contribute to the field count.
+    common = ",;\t|^~"
+    for text, candidates in ((header, None), ("".join(sample), string.punctuation + " \t"),
+                             (header, common)):
+        try:
+            sep = csv.Sniffer().sniff(text, delimiters=candidates).delimiter
+            records = csv.reader(sample, delimiter=sep, strict=True)
+            width = len(next(records))
+            if width <= 1:
+                continue
+            widths = {len(row) for row in records if row}
+            if widths == {width} or candidates == common:
+                return sep
+        except (csv.Error, StopIteration):
+            continue
+    return ","
+
+
 def _read_source_csv(source, sep, encoding, **options):
     if sep is not None:
         return pandas.read_csv(source, sep=sep, encoding=encoding, **options)
@@ -329,20 +352,16 @@ def _read_source_csv(source, sep, encoding, **options):
     with pandas.io.common.get_handle(source, "r", encoding=encoding, compression="infer") as handles:
         stream = handles.handle
         header = next((line for line in stream if line.strip()), "")
-        next_line = next(stream, "")
-        sample = header.lstrip("\ufeff")
-        try:
-            delimiter = csv.Sniffer().sniff(sample, delimiters=",;\t|^~").delimiter
-        except csv.Error:
-            # One record alone makes Sniffer guess a letter in "value".
-            # Keep other punctuation separators when the data supports them.
-            try:
-                delimiter = csv.Sniffer().sniff(sample + next_line).delimiter
-            except csv.Error:
-                delimiter = ","
-            if delimiter.isalnum() or delimiter in ('"', "_"):
-                delimiter = ","
-        lines = _CSVLines((line for line in (header, next_line) if line), stream)
+        prefix = [header]
+        size = len(header)
+        while len(prefix) < 12 and size < 65536:
+            line = next(stream, "")
+            if not line:
+                break
+            prefix.append(line)
+            size += len(line)
+        delimiter = _source_delimiter(prefix)
+        lines = _CSVLines(prefix if header else (), stream)
         return pandas.read_csv(lines, sep=delimiter, **options)
 
 

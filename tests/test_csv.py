@@ -142,3 +142,44 @@ def test_set_source_keeps_destination_path_string(tmp_path):
     result = set_source(["value"], file_path=path, prefix_letter="A",
                         column_target="value", base_path=StringIO("value\n10\n"))
     assert result["file_path"] == str(path)
+
+
+@pytest.mark.parametrize(("header", "rows", "sep"), [
+    ("A_B", ["1_2", "3_4"], "_"),
+    ("AxB", ["1x2", "3x4"], "x"),
+    ("190", ["293", "495"], "9"),
+    ("A:B", ["1:2", "3:4"], ":"),
+    ("A_B", ['"one,two"_2', '"three;four"_4'], "_"),
+])
+def test_inferred_separator_matches_original_reader(header, rows, sep):
+    from io import StringIO
+    import pandas
+
+    source = "\n".join([header, *rows]) + "\n"
+    original = pandas.read_csv(StringIO(source), sep=None, engine="python")
+    explicit = pandas.read_csv(StringIO(source), sep=sep, engine="python")
+    pandas.testing.assert_frame_equal(original, explicit)
+    actual = prepare_source(None, base_path=StringIO(source))
+    pandas.testing.assert_frame_equal(actual, explicit)
+
+
+@pytest.mark.parametrize("header", ["value", "total_MW"])
+def test_one_column_name_survives_inference(header):
+    from io import StringIO
+
+    frame = prepare_source(None, base_path=StringIO(f"{header}\n10\n20\n"))
+    assert frame.to_dict("list") == {header: [10, 20]}
+
+
+def test_infer_with_blank_first_data_line_and_quoted_newline():
+    from io import StringIO
+
+    frame = prepare_source(None, base_path=StringIO('A_B\n\n"one\ntwo"_2\nthree_4\n'))
+    assert frame.to_dict("list") == {"A": ["one\ntwo", "three"], "B": [2, 4]}
+
+
+def test_one_accidental_match_does_not_split_column():
+    from io import StringIO
+
+    frame = prepare_source(None, base_path=StringIO("value\nvery\nother\n"))
+    assert frame.to_dict("list") == {"value": ["very", "other"]}
