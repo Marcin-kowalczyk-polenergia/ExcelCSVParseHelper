@@ -5,6 +5,7 @@ import csv
 import gzip
 import platform
 import subprocess
+from io import BytesIO
 from openpyxl import load_workbook
 from typing import Optional, Iterable, List, Union, IO
 
@@ -70,8 +71,15 @@ def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: boo
         for cell, value in data.items():
             sheet[cell] = check_isnumber(value)
 
-        # Save changes
-        wb.save(file_path)
+        if isinstance(file_path, (str, os.PathLike)):
+            # openpyxl can reject a value after truncating the destination.
+            # Finish serializing first, then update the existing file in place.
+            buffer = BytesIO()
+            wb.save(buffer)
+            with open(file_path, "wb") as output:
+                output.write(buffer.getbuffer())
+        else:
+            wb.save(file_path)
     except Exception as e:
         if raise_on_error:
             raise
