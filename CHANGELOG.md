@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.3](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/compare/v1.3.2...v1.3.3) (2026-12-15)
+
+
+### Bug Fixes
+
+* preserve text that converts to non-finite numbers in Excel ([#17](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/issues/17)) ([b079d20](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/commit/b079d20905902d7f10b99183725310568e07151830f16d14f11d1e51fe3b1c00))
+
 ## [1.3.2](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/compare/v1.3.1...v1.3.2) (2026-12-15)
 
 
