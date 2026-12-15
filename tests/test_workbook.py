@@ -211,3 +211,48 @@ def test_zero_nonfinite_write_and_split(tmp_path):
     assert helper.split_negatives([float("-inf")]) == [float("-inf")]
     with pytest.raises(TypeError):
         helper.split_positives(["offline"], zero_nonfinite=True)
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_append_mode_preserves_original_workbook(tmp_path, strict, capsys):
+    path = tmp_path / "report.xlsx"
+    book = Workbook()
+    book.active["A1"] = "original"
+    book.save(path)
+    book.close()
+    original = path.read_bytes()
+    with path.open("a+b") as stream:
+        if strict:
+            with pytest.raises(ValueError, match="append mode"):
+                helper.insert_data_to_excel(stream, {"A1": None}, "Sheet", raise_on_error=True)
+        else:
+            assert helper.insert_data_to_excel(stream, {"A1": None}, "Sheet") is False
+            assert "append mode" in capsys.readouterr().out
+    assert path.read_bytes() == original
+    with path.open("r+b") as stream:
+        assert helper.insert_data_to_excel(stream, {"A1": 47}, "Sheet", raise_on_error=True)
+    saved = load_workbook(path)
+    try:
+        assert saved.active["A1"].value == 47
+    finally:
+        saved.close()
+
+
+def test_zero_nonfinite_preserves_large_rationals():
+    from fractions import Fraction
+
+    value = Fraction(10**400, 3)
+    assert helper.split_positives([value], zero_nonfinite=True) == [value]
+    assert helper.split_negatives([-value], zero_nonfinite=True) == [-value]
+
+
+def test_zero_nonfinite_extended_precision():
+    import numpy as np
+
+    if np.finfo(np.longdouble).maxexp <= np.finfo(float).maxexp:
+        pytest.skip("longdouble has no additional exponent range on this platform")
+    value = np.longdouble("1e400")
+    assert helper.split_positives([value], zero_nonfinite=True) == [value]
+    assert helper.split_negatives([-value], zero_nonfinite=True) == [-value]
+    for token in ("nan", "inf", "-inf"):
+        assert helper.check_isnumber(np.longdouble(token), zero_nonfinite=True) == 0

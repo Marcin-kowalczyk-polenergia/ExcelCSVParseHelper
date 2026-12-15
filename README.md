@@ -179,6 +179,8 @@ For a seekable binary stream such as `BytesIO`, the helper writes the new
 workbook to a temporary file before copying it back in chunks. If a cell
 cannot be serialized, the stream retains its original contents. A failure
 while writing back to the destination can leave it partially updated.
+Open an existing workbook in `r+b` mode when passing a file handle.
+Append mode forces writes to the end of the file, so the helper rejects it.
 
 ### NaN in workbook cells and numeric lists
 
@@ -186,7 +188,7 @@ Since 1.3.3, writing the string `"NaN"` to a cell and reading it with
 `parse_range` preserves the text. When reading a CSV, pandas can interpret
 the same token as a missing value before it reaches the workbook writer.
 
-Both sign splitters keep one output entry per input. Numeric NaN and text
+Both sign splitters keep one output entry per input. Floating-point NaN and text
 such as `"NaN"`, `"+nan"`, and `" -NaN "` contribute zero to both lists.
 For example, `split_positives([-2, "NaN", 3])` returns `[0, 0, 3]`, and
 `split_negatives([-2, "NaN", 3])` returns `[-2, 0, 0]`.

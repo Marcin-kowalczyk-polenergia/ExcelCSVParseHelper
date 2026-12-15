@@ -2,7 +2,7 @@ import pandas
 import os
 import datetime
 from decimal import Decimal
-from numbers import Integral, Real
+from numbers import Rational, Real
 import csv
 import gzip
 import math
@@ -73,8 +73,11 @@ def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: boo
     unless raise_on_error=True, in which case the original exception propagates.
     """
     wb = None
-    is_VBA=_should_keep_vba(file_path=file_path)
     try:
+        mode = getattr(file_path, "mode", None)
+        if isinstance(mode, str) and "a" in mode:
+            raise ValueError("Cannot update a workbook in append mode; open it with 'r+b'")
+        is_VBA = _should_keep_vba(file_path=file_path)
         wb = load_workbook(file_path, data_only=False, keep_vba=is_VBA, keep_links=True, rich_text=True)
         sheet = wb[sheet_arg]
 
@@ -399,8 +402,9 @@ def _zero_if_nonfinite(value):
         return value if math.isfinite(number) else 0
     if isinstance(value, Decimal):
         return value if value.is_finite() else 0
-    if isinstance(value, Real) and not isinstance(value, Integral) and not math.isfinite(value):
-        return 0
+    if isinstance(value, Real) and not isinstance(value, Rational):
+        # Compare in the input's precision. Converting to float can overflow.
+        return value if -math.inf < value < math.inf else 0
     return value
 
 
