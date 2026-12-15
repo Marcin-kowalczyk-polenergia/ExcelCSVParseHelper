@@ -164,7 +164,12 @@ with TemporaryDirectory() as folder:
 
 For your own files, supply the full CSV path and an existing workbook
 and sheet. The writer saves in place. Start with a copy of your template.
-If opening or saving fails, the writer prints a warning and returns.
+
+`insert_data_to_excel` now returns `True` after saving. On failure it prints
+a warning and returns `False`. Pass `raise_on_error=True` to raise the original
+exception instead. Earlier versions returned `None`. Calls that ignore the
+return value need no changes.
+
 Verify the saved cells before relying on the result.
 
 The CSV scanner and delimiter lookup accept string paths and text filesystem

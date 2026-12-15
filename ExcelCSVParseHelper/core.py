@@ -5,6 +5,7 @@ import csv
 import gzip
 import platform
 import subprocess
+from io import BytesIO
 from openpyxl import load_workbook
 from typing import Optional, Iterable, List, Union, IO
 
@@ -46,17 +47,20 @@ def _should_keep_vba(file_path: str) -> bool:
     except Exception:
         return False
 
-def insert_data_to_excel(file_path, data, sheet_arg=None):
-    """
-    Inserts numerical data into specific cells in the Excel file.
 
-    Parameters:
-    - file_path: Path to the Excel file.
-    - data: Dictionary where keys are cell addresses (e.g., "A1") and values are the numerical data to insert.
+def _report_write(message: str) -> None:
+    try:
+        print(message)
+    except (OSError, ValueError):
+        # A closed stream or an encoding error must not mask the write result.
+        pass
 
-    Notes:
-    - Best-effort: if the workbook cannot be opened/saved (e.g., locked by another process),
-      this function will not raise; it will print a warning and return.
+
+def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: bool = False) -> bool:
+    """Write a mapping of cell addresses to values on an existing worksheet.
+
+    Return True after saving. On failure, print a warning and return False
+    unless raise_on_error=True, in which case the original exception propagates.
     """
     wb = None
     is_VBA=_should_keep_vba(file_path=file_path)
@@ -67,15 +71,26 @@ def insert_data_to_excel(file_path, data, sheet_arg=None):
         for cell, value in data.items():
             sheet[cell] = check_isnumber(value)
 
-        # Save changes
-        wb.save(file_path)
-        print(f"Data inserted successfully to: {file_path} into {sheet_arg}")
+        if isinstance(file_path, (str, os.PathLike)):
+            # openpyxl can reject a value after truncating the destination.
+            # Finish serializing first, then update the existing file in place.
+            buffer = BytesIO()
+            wb.save(buffer)
+            with open(file_path, "wb") as output:
+                output.write(buffer.getbuffer())
+        else:
+            wb.save(file_path)
     except Exception as e:
-        print(
+        if raise_on_error:
+            raise
+        _report_write(
             f"WARNING: insert_data_to_excel could not update '{file_path}'. "
-            "If the file is open/locked, close it manually and retry. "
-            f"Details: {e}"
+            f"{type(e).__name__}: {e}"
         )
+        return False
+    else:
+        _report_write(f"Data inserted successfully to: {file_path} into {sheet_arg}")
+        return True
     finally:
         try:
             if wb is not None:
