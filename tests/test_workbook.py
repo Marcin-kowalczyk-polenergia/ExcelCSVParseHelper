@@ -31,6 +31,24 @@ def test_historical_defaults():
     assert helper.prepare_cells("B", 3, 1, False) == ["B2", "B3", "B4", "B5", "B6"]
 
 
+def test_nonfinite_text_survives_workbook_round_trip(tmp_path):
+    path = tmp_path / "report.xlsx"
+    workbook = Workbook()
+    workbook.save(path)
+    workbook.close()
+
+    data = {"A1": "NaN", "B1": " -INF ", "C1": "1e999", "D1": "2,45", "E1": "-1.2e2"}
+    assert helper.insert_data_to_excel(path, data, "Sheet")
+
+    expected = ["NaN", " -INF ", "1e999", 2.45, -120]
+    workbook = load_workbook(path)
+    try:
+        assert [cell.value for cell in workbook.active[1]] == expected
+    finally:
+        workbook.close()
+    assert helper.parse_range(path, "Sheet", 1, 1, 1, 5) == expected
+
+
 def test_serialization_failure_preserves_workbook(tmp_path, capsys):
     from datetime import datetime, timezone
 
