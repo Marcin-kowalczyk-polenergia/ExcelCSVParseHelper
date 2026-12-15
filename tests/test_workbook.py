@@ -31,6 +31,24 @@ def test_historical_defaults():
     assert helper.prepare_cells("B", 3, 1, False) == ["B2", "B3", "B4", "B5", "B6"]
 
 
+def test_serialization_failure_preserves_workbook(tmp_path, capsys):
+    from datetime import datetime, timezone
+
+    path = tmp_path / "report.xlsx"
+    workbook = Workbook()
+    workbook.active["A1"] = "original"
+    workbook.save(path)
+    workbook.close()
+    original = path.read_bytes()
+
+    # openpyxl accepts an aware datetime on assignment but rejects it on save.
+    value = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    helper.insert_data_to_excel(path, {"A1": value}, "Sheet")
+
+    assert "timezone" in capsys.readouterr().out.lower()
+    assert path.read_bytes() == original
+
+
 @pytest.mark.parametrize("skip", [False, True])
 @pytest.mark.parametrize("legacy", [None, False, True], ids=["omitted", "off", "on"])
 @pytest.mark.parametrize("start", [0, 3])
