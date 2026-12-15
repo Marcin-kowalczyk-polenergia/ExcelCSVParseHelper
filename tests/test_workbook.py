@@ -274,6 +274,40 @@ def test_read_write_descriptor_updates_and_reopens(tmp_path, buffering):
         saved.close()
 
 
+def test_buffered_stream_visible_before_caller_closes_it(tmp_path):
+    path = tmp_path / "report.xlsx"
+    book = Workbook()
+    book.save(path)
+    book.close()
+    with path.open("r+b", buffering=64 * 1024) as stream:
+        assert helper.insert_data_to_excel(stream, {"B1": "updated"}, "Sheet")
+        saved = load_workbook(path)
+        try:
+            assert saved.active["B1"].value == "updated"
+        finally:
+            saved.close()
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_flush_failure_is_a_write_failure(strict):
+    from io import BytesIO
+
+    class FailingFlush(BytesIO):
+        def flush(self):
+            raise OSError("flush failed")
+
+    initial = BytesIO()
+    book = Workbook()
+    book.save(initial)
+    book.close()
+    stream = FailingFlush(initial.getvalue())
+    if strict:
+        with pytest.raises(OSError, match="flush failed"):
+            helper.insert_data_to_excel(stream, {"A1": 47}, "Sheet", raise_on_error=True)
+    else:
+        assert helper.insert_data_to_excel(stream, {"A1": 47}, "Sheet") is False
+
+
 def test_spooled_workbook_stays_in_memory():
     with SpooledTemporaryFile(max_size=1024 * 1024) as stream:
         book = Workbook()

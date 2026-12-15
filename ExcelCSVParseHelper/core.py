@@ -177,6 +177,9 @@ def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: boo
                         pending = pending[written:]
                 if old_size > size:
                     truncate(size)
+                flush = getattr(file_path, "flush", None)
+                if callable(flush):
+                    flush()
     except Exception as e:
         if raise_on_error:
             raise
@@ -366,7 +369,7 @@ def _read_source_csv(source, sep, encoding, **options):
     # Use pandas' opener for the same compression, encoding and ownership rules.
     with pandas.io.common.get_handle(source, "r", encoding=encoding, compression="infer") as handles:
         stream = handles.handle
-        header = next((line for line in stream if line.strip()), "")
+        header = next((line for line in stream if line.rstrip("\r\n")), "")
         prefix = [header]
         size = len(header)
         while len(prefix) < 12 and size < 65536:
@@ -375,7 +378,13 @@ def _read_source_csv(source, sep, encoding, **options):
                 break
             prefix.append(line)
             size += len(line)
-        delimiter = _source_delimiter(prefix)
+        # A tab-only (or space-only) first record can contain unnamed fields.
+        # Let pandas see it. Use the first populated record to sniff the dialect.
+        sample_start = next((i for i, line in enumerate(prefix) if line.strip()), None)
+        if sample_start is None:
+            delimiter = "\t" if "\t" in header else " "
+        else:
+            delimiter = _source_delimiter(prefix[sample_start:])
         lines = _CSVLines(prefix if header else (), stream)
         return pandas.read_csv(lines, sep=delimiter, **options)
 

@@ -120,6 +120,23 @@ def test_infer_two_columns(tmp_path, delimiter):
     assert frame.to_dict("list") == {"value": [10, 20], "unit": ["MW", "kW"]}
 
 
+@pytest.mark.parametrize("sep", ["\t", " "])
+def test_whitespace_delimited_empty_header_keeps_first_data_row(sep):
+    from io import StringIO
+
+    source = StringIO(f"{sep}{sep}\n1{sep}2{sep}3\n4{sep}5{sep}6\n")
+    frame = prepare_source(None, base_path=source)
+    assert list(frame) == ["Unnamed: 0", "Unnamed: 1", "Unnamed: 2"]
+    assert frame.values.tolist() == [[1, 2, 3], [4, 5, 6]]
+
+
+def test_whitespace_preamble_before_semicolon_header():
+    from io import StringIO
+
+    frame = prepare_source(None, base_path=StringIO("   \nitem;unit\nx;MW\n"))
+    assert frame.to_dict("list") == {"item": ["x"], "unit": ["MW"]}
+
+
 def test_infer_from_forward_only_text():
     from io import StringIO, UnsupportedOperation
 
