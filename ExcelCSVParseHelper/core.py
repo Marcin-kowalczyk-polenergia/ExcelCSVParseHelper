@@ -46,6 +46,15 @@ def _should_keep_vba(file_path: str) -> bool:
     except Exception:
         return False
 
+
+def _report_write(message: str) -> None:
+    try:
+        print(message)
+    except (OSError, ValueError):
+        # A closed stream or an encoding error must not mask the write result.
+        pass
+
+
 def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: bool = False) -> bool:
     """Write a mapping of cell addresses to values on an existing worksheet.
 
@@ -66,13 +75,13 @@ def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: boo
     except Exception as e:
         if raise_on_error:
             raise
-        print(
+        _report_write(
             f"WARNING: insert_data_to_excel could not update '{file_path}'. "
             f"{type(e).__name__}: {e}"
         )
         return False
     else:
-        print(f"Data inserted successfully to: {file_path} into {sheet_arg}")
+        _report_write(f"Data inserted successfully to: {file_path} into {sheet_arg}")
         return True
     finally:
         try:

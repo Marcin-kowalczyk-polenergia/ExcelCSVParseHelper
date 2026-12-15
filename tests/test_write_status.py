@@ -1,3 +1,5 @@
+import io
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
 import pytest
@@ -63,3 +65,30 @@ def test_missing_workbook(tmp_path):
 def test_options_are_keyword_only():
     with pytest.raises(TypeError):
         insert_data_to_excel("a.xlsx", {}, "Sheet", True)
+
+
+@pytest.fixture
+def unicode_workbook(tmp_path):
+    path = tmp_path / "測定.xlsx"
+    book = Workbook()
+    book.save(path)
+    book.close()
+    return path
+
+
+def test_unencodable_success_message_preserves_save(unicode_workbook):
+    with io.TextIOWrapper(io.BytesIO(), encoding="cp1254") as out, redirect_stdout(out):
+        assert insert_data_to_excel(unicode_workbook, {"A1": 34}, "Sheet") is True
+
+    saved = load_workbook(unicode_workbook)
+    try:
+        assert saved.active["A1"].value == 34
+    finally:
+        saved.close()
+
+
+def test_unencodable_warning_preserves_failure(unicode_workbook):
+    with io.TextIOWrapper(io.BytesIO(), encoding="cp1254") as out, redirect_stdout(out):
+        assert insert_data_to_excel(unicode_workbook, {}, "Missing") is False
+        with pytest.raises(KeyError):
+            insert_data_to_excel(unicode_workbook, {}, "Missing", raise_on_error=True)
