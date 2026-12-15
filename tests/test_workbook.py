@@ -1,6 +1,8 @@
 """Run from the kit root after installing the wheel."""
 import inspect
 import json
+import os
+from tempfile import SpooledTemporaryFile
 from importlib.metadata import distribution
 from pathlib import Path
 
@@ -236,6 +238,40 @@ def test_append_mode_preserves_original_workbook(tmp_path, strict, capsys):
         assert saved.active["A1"].value == 47
     finally:
         saved.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="checks POSIX descriptor flags")
+@pytest.mark.parametrize("buffering", [0, 8192])
+@pytest.mark.parametrize("strict", [False, True])
+def test_hidden_append_descriptor_preserves_bytes(tmp_path, strict, buffering):
+    path = tmp_path / "report.xlsx"
+    book = Workbook()
+    book.save(path)
+    book.close()
+    original = path.read_bytes()
+    with os.fdopen(os.open(path, os.O_RDWR | os.O_APPEND), "r+b", buffering) as stream:
+        assert "a" not in stream.mode
+        if strict:
+            with pytest.raises(ValueError, match="append mode"):
+                helper.insert_data_to_excel(stream, {"A1": 47}, "Sheet", raise_on_error=True)
+        else:
+            assert helper.insert_data_to_excel(stream, {"A1": 47}, "Sheet") is False
+    assert path.read_bytes() == original
+
+
+def test_spooled_workbook_stays_in_memory():
+    with SpooledTemporaryFile(max_size=1024 * 1024) as stream:
+        book = Workbook()
+        book.save(stream)
+        book.close()
+        assert helper.insert_data_to_excel(stream, {"A1": 47}, "Sheet", raise_on_error=True)
+        assert not stream._rolled
+        stream.seek(0)
+        saved = load_workbook(stream)
+        try:
+            assert saved.active["A1"].value == 47
+        finally:
+            saved.close()
 
 
 def test_zero_nonfinite_preserves_large_rationals():

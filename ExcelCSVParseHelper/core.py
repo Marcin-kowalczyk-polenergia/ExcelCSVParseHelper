@@ -9,12 +9,17 @@ import math
 import warnings
 import platform
 import subprocess
-from io import BytesIO
+from io import BufferedRandom, BytesIO, FileIO
 from tempfile import TemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile
 from openpyxl.writer.excel import ExcelWriter
 from openpyxl import load_workbook
 from typing import Optional, Iterable, List, Union, IO
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 # Windows-only optional dependencies (Excel process close/reopen helpers)
 _IS_WINDOWS = platform.system() == "Windows"
@@ -77,6 +82,11 @@ def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: boo
         mode = getattr(file_path, "mode", None)
         if isinstance(mode, str) and "a" in mode:
             raise ValueError("Cannot update a workbook in append mode; open it with 'r+b'")
+        # Check the raw descriptor even when fdopen labels an append handle as r+b.
+        raw = file_path.raw if type(file_path) is BufferedRandom else file_path
+        if fcntl is not None and type(raw) is FileIO:
+            if fcntl.fcntl(raw.fileno(), fcntl.F_GETFL) & os.O_APPEND:
+                raise ValueError("Cannot update a workbook in append mode; open it with 'r+b'")
         is_VBA = _should_keep_vba(file_path=file_path)
         wb = load_workbook(file_path, data_only=False, keep_vba=is_VBA, keep_links=True, rich_text=True)
         sheet = wb[sheet_arg]

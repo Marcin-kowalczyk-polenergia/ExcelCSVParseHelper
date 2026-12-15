@@ -179,7 +179,8 @@ For a seekable binary stream such as `BytesIO`, the helper writes the new
 workbook to a temporary file before copying it back in chunks. If a cell
 cannot be serialized, the stream retains its original contents. A failure
 while writing back to the destination can leave it partially updated.
-Open an existing workbook in `r+b` mode when passing a file handle.
+Open an existing workbook in `r+b` mode when passing a file handle. Custom
+streams must overwrite at the current seek position. Append mode is unsupported.
 Append mode forces writes to the end of the file, so the helper rejects it.
 
 ### NaN in workbook cells and numeric lists
