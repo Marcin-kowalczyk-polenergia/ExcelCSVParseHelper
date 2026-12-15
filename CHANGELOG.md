@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.2](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/compare/v1.3.1...v1.3.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* report failed Excel writes and optionally propagate exceptions ([ec52221](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/commit/ec52221a25b002d2a76e33cfc9ae7b0d2bd2889d7c58cc077c072dc19ced4c3e))
+
 ## [1.3.1](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/compare/v1.3.0...v1.3.1) (2026-12-13)
 
 
