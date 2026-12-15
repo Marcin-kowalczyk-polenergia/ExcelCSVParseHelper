@@ -325,23 +325,38 @@ class _CSVLines(TextIOBase):
 def _source_delimiter(lines):
     header = lines[0].lstrip("\ufeff")
     sample = [header, *lines[1:]]
-    # Prefer the historical header guess when the records support it. A
-    # delimiter inside a quoted field does not contribute to the field count.
+    # A sequence of snake_case identifiers is ambiguous. Preserve the names;
+    # callers can still select "_" explicitly when these are separate fields.
+    name = header.strip()
+    if ("_" in name and name.isidentifier() and name.islower()
+            and all(line.strip().isidentifier() for line in lines[1:] if line.strip())):
+        return ","
+
     common = ",;\t|^~"
-    for text, candidates in ((header, None), ("".join(sample), string.punctuation + " \t"),
-                             (header, common)):
+    fallback = None
+    punctuation = string.punctuation + " \t"
+    for text, candidates in ((header, common), (header, None),
+                             ("".join(sample), punctuation), (header, punctuation)):
         try:
             sep = csv.Sniffer().sniff(text, delimiters=candidates).delimiter
             records = csv.reader(sample, delimiter=sep, strict=True)
-            width = len(next(records))
-            if width <= 1:
+            fields = next(records)
+            width = len(fields)
+            if width < 2 or (sep.isalnum() and not all(fields)):
                 continue
+            if fallback is None and (candidates == common or
+                                     (candidates is None and sep in string.punctuation)):
+                # The header can establish a punctuation delimiter even when
+                # every sampled record omits the trailing fields.
+                fallback = sep
             widths = {len(row) for row in records if row}
-            if widths == {width} or candidates == common:
+            # Short records are valid CSV. One complete row supports the guess;
+            # with only a header, preserve the header's own delimiter.
+            if not widths or max(widths) == width:
                 return sep
         except (csv.Error, StopIteration):
             continue
-    return ","
+    return fallback or ","
 
 
 def _read_source_csv(source, sep, encoding, **options):

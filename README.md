@@ -214,10 +214,12 @@ or splitter to change only the values returned to your code.
 The CSV scanner and delimiter lookup accept string paths and text filesystem
 paths such as `pathlib.Path`, including for gzip files.
 
-With the default parser, omitting `sep` supports ordinary single-column
-files such as a `value` header followed by one number per line. Letters,
-digits and underscores can also be inferred as separators when the header
-and sampled records split consistently. Pass `sep` explicitly for ambiguous input.
+With the default parser, omitting `sep` lets `prepare_source` infer the
+delimiter. Short records can omit trailing fields. A header such as `A_B`
+can describe two columns even in an empty table. A single column headed
+`power_meter` with identifier values such as `main_meter` keeps its name.
+The same text could describe an underscore-delimited table. Pass `sep="_"`
+for that interpretation, or specify the delimiter whenever the format is known.
 
 For a semicolon-delimited file named `input.csv` with columns `value` and
 `unit`, either call below returns a DataFrame containing only `value`.

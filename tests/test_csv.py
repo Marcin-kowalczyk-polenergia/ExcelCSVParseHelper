@@ -183,3 +183,83 @@ def test_one_accidental_match_does_not_split_column():
 
     frame = prepare_source(None, base_path=StringIO("value\nvery\nother\n"))
     assert frame.to_dict("list") == {"value": ["very", "other"]}
+
+
+@pytest.mark.parametrize("sep", [",", ";", "\t", "|", "^", "~"])
+def test_conventional_separator_with_identifiers_and_quoted_values(sep):
+    import csv
+    from io import StringIO
+
+    source = StringIO()
+    writer = csv.writer(source, delimiter=sep)
+    writer.writerow(["power_meter", "V", "v", "Ł"])
+    rows = [["main_meter", "V", "v", "Łódź"], ["backup_meter", "v", "V", f"Ł{sep}V"]]
+    writer.writerows(rows)
+    source.seek(0)
+    frame = prepare_source(None, base_path=source)
+    assert list(frame) == ["power_meter", "V", "v", "Ł"]
+    assert frame.values.tolist() == rows
+
+
+@pytest.mark.parametrize(("name", "values"), [
+    ("power_meter", ["main_meter", "backup_meter"]),
+    ("Ł", ["Ł", "Łódź"]), ("V", ["V", "V1"]), ("v", ["v", "v2"]),
+    ("value", ["v1", "v2"]),
+])
+def test_single_column_identifiers(name, values):
+    from io import StringIO
+
+    source = StringIO("\n".join([name, *values]))
+    assert prepare_source(None, base_path=source).to_dict("list") == {name: values}
+
+
+@pytest.mark.parametrize("sep", ["Ł", "V", "v", "_"])
+def test_explicit_unusual_separators(sep):
+    from io import StringIO
+
+    source = StringIO(f"left{sep}right\n1{sep}2\n")
+    assert prepare_source(None, base_path=source, sep=sep).to_dict("list") == {
+        "left": [1], "right": [2],
+    }
+
+
+def test_caret_beats_repeated_underscore():
+    from io import StringIO
+
+    source = StringIO("power_meter^unit\nmain_meter^MW\nbackup_meter^MW\n")
+    assert prepare_source(None, base_path=source).to_dict("list") == {
+        "power_meter": ["main_meter", "backup_meter"], "unit": ["MW", "MW"],
+    }
+
+
+@pytest.mark.parametrize("sep", ["_", ":", "x", "9", ";", "^"])
+@pytest.mark.parametrize("body", ["", "1{sep}2\n3\n", "3\n1{sep}2\n"])
+def test_ragged_and_header_only_csv_match_released_reader(sep, body):
+    from io import StringIO
+    import pandas
+
+    header = "190" if sep == "9" else f"A{sep}B"
+    text = header + "\n" + body.format(sep=sep)
+    expected = pandas.read_csv(StringIO(text), sep=sep, engine="python")
+    historical = pandas.read_csv(StringIO(text), sep=None, engine="python")
+    pandas.testing.assert_frame_equal(historical, expected)
+    actual = prepare_source(None, base_path=StringIO(text))
+    pandas.testing.assert_frame_equal(actual, expected)
+
+
+def test_lowercase_header_with_underscore_delimited_numbers():
+    from io import StringIO
+
+    text = "left_right\n1_2\n3_4\n"
+    assert prepare_source(None, base_path=StringIO(text)).to_dict("list") == {
+        "left": [1, 3], "right": [2, 4],
+    }
+
+
+def test_all_sampled_records_can_omit_the_last_field():
+    from io import StringIO
+    import pandas
+
+    text = "A_B\n1\n3\n"
+    expected = pandas.read_csv(StringIO(text), sep="_")
+    pandas.testing.assert_frame_equal(prepare_source(None, base_path=StringIO(text)), expected)
