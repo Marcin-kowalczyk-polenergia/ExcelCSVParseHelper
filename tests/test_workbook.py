@@ -1,5 +1,7 @@
 """Run from the kit root after installing the wheel."""
 import inspect
+import io
+from contextlib import nullcontext
 import json
 import os
 from tempfile import SpooledTemporaryFile
@@ -270,6 +272,44 @@ def test_read_write_descriptor_updates_and_reopens(tmp_path, buffering):
     saved = load_workbook(path)
     try:
         assert saved.active["A1"].value == 47
+    finally:
+        saved.close()
+
+
+class WorkbookFile(io.FileIO):
+    pass
+
+
+class WorkbookBuffer(io.BufferedRandom):
+    pass
+
+
+@pytest.mark.parametrize(("raw_type", "buffer_type"), [
+    (WorkbookFile, None),
+    (WorkbookFile, io.BufferedRandom),
+    (io.FileIO, WorkbookBuffer),
+])
+@pytest.mark.parametrize("append", [False, True])
+def test_workbook_descriptor_subclasses(tmp_path, raw_type, buffer_type, append):
+    path = tmp_path / "report.xlsx"
+    book = Workbook()
+    book.active["A1"] = "old" * 5000
+    book.save(path)
+    book.close()
+    original = path.read_bytes()
+    flags = os.O_RDWR | (os.O_APPEND if append else 0)
+    with raw_type(os.open(path, flags), "r+b") as raw:
+        with (buffer_type(raw) if buffer_type else nullcontext(raw)) as stream:
+            assert "a" not in stream.mode
+            if append:
+                assert helper.insert_data_to_excel(stream, {"A1": None}, "Sheet") is False
+            else:
+                assert helper.insert_data_to_excel(stream, {"A1": None}, "Sheet", raise_on_error=True)
+    if append:
+        assert path.read_bytes() == original
+    saved = load_workbook(path)
+    try:
+        assert saved.active["A1"].value == ("old" * 5000 if append else None)
     finally:
         saved.close()
 

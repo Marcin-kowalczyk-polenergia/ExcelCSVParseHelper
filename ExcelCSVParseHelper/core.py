@@ -124,8 +124,8 @@ def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: boo
         if isinstance(mode, str) and "a" in mode:
             raise ValueError("Cannot update a workbook in append mode; open it with 'r+b'")
         # Check the raw descriptor even when fdopen labels an append handle as r+b.
-        raw = file_path.raw if type(file_path) is BufferedRandom else file_path
-        if fcntl is not None and type(raw) is FileIO:
+        raw = file_path.raw if isinstance(file_path, BufferedRandom) else file_path
+        if fcntl is not None and isinstance(raw, FileIO):
             if fcntl.fcntl(raw.fileno(), fcntl.F_GETFL) & os.O_APPEND:
                 raise ValueError("Cannot update a workbook in append mode; open it with 'r+b'")
         is_VBA = _should_keep_vba(file_path=file_path)
@@ -165,7 +165,7 @@ def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: boo
                 truncate = getattr(file_path, "truncate", None)
                 if old_size > size and not callable(truncate):
                     raise OSError("Workbook stream must support truncation to shrink")
-                if _IS_WINDOWS and type(raw) is FileIO:
+                if _IS_WINDOWS and isinstance(raw, FileIO):
                     _check_windows_overwrite(raw, old_size)
                 file_path.seek(0)
                 while chunk := staged.read(64 * 1024):
