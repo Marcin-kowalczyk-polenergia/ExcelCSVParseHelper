@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.4](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/compare/v1.3.3...v1.3.4) (2026-12-18)
+
+
+### Bug Fixes
+
+* preserve workbook streams and handle non-finite values ([b91ad77](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/commit/b91ad77872a68952a6b1a3ebccbf29ad685b546d7d5e6c11d1e002a328439ba9))
+
 ## [1.3.3](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/compare/v1.3.2...v1.3.3) (2026-12-15)
 
 
