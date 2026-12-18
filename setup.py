@@ -17,7 +17,7 @@ setup(
     install_requires=[
         "pandas>=2.0",
         "openpyxl>=3.1.5",
-        "LockFileSemaphore>=3.1.2",
+        "LockFileSemaphore>=3.1.3",
         "psutil; platform_system == 'Windows'",
         "pywin32; platform_system == 'Windows'",
     ],
