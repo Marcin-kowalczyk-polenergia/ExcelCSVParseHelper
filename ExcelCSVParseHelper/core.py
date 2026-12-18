@@ -1,14 +1,27 @@
 import pandas
 import os
 import datetime
+from decimal import Decimal
+from numbers import Rational, Real
 import csv
 import gzip
+import string
 import math
+import warnings
 import platform
 import subprocess
-from io import BytesIO
+from io import BufferedRandom, BytesIO, FileIO, TextIOBase
+from itertools import chain
+from tempfile import TemporaryFile
+from zipfile import ZIP_DEFLATED, ZipFile
+from openpyxl.writer.excel import ExcelWriter
 from openpyxl import load_workbook
 from typing import Optional, Iterable, List, Union, IO
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 # Windows-only optional dependencies (Excel process close/reopen helpers)
 _IS_WINDOWS = platform.system() == "Windows"
@@ -57,20 +70,78 @@ def _report_write(message: str) -> None:
         pass
 
 
-def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: bool = False) -> bool:
+_EXCEL_CELL_TEXT_LIMIT = 32767
+
+
+def _check_windows_overwrite(raw, old_size):
+    """Check a Windows disk descriptor before copying back a staged workbook."""
+    import msvcrt
+    import pywintypes
+    import win32con
+    import win32file
+
+    fd = raw.fileno()
+    handle = msvcrt.get_osfhandle(fd)
+    boundary = pywintypes.OVERLAPPED()
+    boundary.Offset = old_size & 0xFFFFFFFF
+    boundary.OffsetHigh = old_size >> 32
+    # A shared Windows byte-range lock denies even our own writes at EOF.
+    win32file.LockFileEx(handle, win32con.LOCKFILE_FAIL_IMMEDIATELY, 1, 0, boundary)
+    try:
+        if os.fstat(fd).st_size != old_size:
+            raise OSError("Workbook size changed before overwrite")
+        raw.seek(0)
+        first = raw.read(1)
+        if len(first) != 1:
+            raise OSError("Cannot read the original workbook prefix")
+        raw.seek(0)
+        try:
+            # Write the identical byte, unbuffered. Append attempts hit the
+            # locked boundary and cannot leave a pending write in Python.
+            written = raw.write(first)
+        except PermissionError as exc:
+            if raw.tell() == old_size:
+                raise ValueError("Cannot update a workbook in append mode; open it with 'r+b'") from exc
+            raise
+        if written != 1 or raw.tell() != 1:
+            raise OSError("Workbook descriptor does not support positional writes")
+    finally:
+        try:
+            raw.seek(old_size)
+        finally:
+            win32file.UnlockFileEx(handle, 1, 0, boundary)
+
+
+def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: bool = False, zero_nonfinite=False) -> bool:
     """Write a mapping of cell addresses to values on an existing worksheet.
 
     Return True after saving. On failure, print a warning and return False
     unless raise_on_error=True, in which case the original exception propagates.
     """
     wb = None
-    is_VBA=_should_keep_vba(file_path=file_path)
     try:
+        mode = getattr(file_path, "mode", None)
+        if isinstance(mode, str) and "a" in mode:
+            raise ValueError("Cannot update a workbook in append mode; open it with 'r+b'")
+        # Check the raw descriptor even when fdopen labels an append handle as r+b.
+        raw = file_path.raw if isinstance(file_path, BufferedRandom) else file_path
+        if fcntl is not None and isinstance(raw, FileIO):
+            if fcntl.fcntl(raw.fileno(), fcntl.F_GETFL) & os.O_APPEND:
+                raise ValueError("Cannot update a workbook in append mode; open it with 'r+b'")
+        is_VBA = _should_keep_vba(file_path=file_path)
         wb = load_workbook(file_path, data_only=False, keep_vba=is_VBA, keep_links=True, rich_text=True)
         sheet = wb[sheet_arg]
 
         for cell, value in data.items():
-            sheet[cell] = check_isnumber(value)
+            value = check_isnumber(value, zero_nonfinite=zero_nonfinite)
+            if isinstance(value, str) and len(value) > _EXCEL_CELL_TEXT_LIMIT:
+                warnings.warn(
+                    f"{sheet.title}!{cell} contains {len(value):,} characters. "
+                    f"Excel cell text will be truncated to {_EXCEL_CELL_TEXT_LIMIT:,} characters.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            sheet[cell] = value
 
         if isinstance(file_path, (str, os.PathLike)):
             # openpyxl can reject a value after truncating the destination.
@@ -80,7 +151,35 @@ def insert_data_to_excel(file_path, data, sheet_arg=None, *, raise_on_error: boo
             with open(file_path, "wb") as output:
                 output.write(buffer.getbuffer())
         else:
-            wb.save(file_path)
+            # Serialize before touching the caller's stream. A disk-backed stage
+            # avoids keeping an additional workbook-sized buffer in Python memory.
+            with TemporaryFile() as staged:
+                # Close the ZIP even if a cell fails serialization.
+                with ZipFile(staged, "w", ZIP_DEFLATED, allowZip64=True) as archive:
+                    wb.properties.modified = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+                    ExcelWriter(wb, archive).write_data()
+                size = staged.seek(0, os.SEEK_END)
+                staged.seek(0)
+                file_path.seek(0, os.SEEK_END)
+                old_size = file_path.tell()
+                truncate = getattr(file_path, "truncate", None)
+                if old_size > size and not callable(truncate):
+                    raise OSError("Workbook stream must support truncation to shrink")
+                if _IS_WINDOWS and isinstance(raw, FileIO):
+                    _check_windows_overwrite(raw, old_size)
+                file_path.seek(0)
+                while chunk := staged.read(64 * 1024):
+                    pending = memoryview(chunk)
+                    while pending:
+                        written = file_path.write(pending)
+                        if written is None or not 0 < written <= len(pending):
+                            raise OSError("Incomplete workbook stream write")
+                        pending = pending[written:]
+                if old_size > size:
+                    truncate(size)
+                flush = getattr(file_path, "flush", None)
+                if callable(flush):
+                    flush()
     except Exception as e:
         if raise_on_error:
             raise
@@ -216,6 +315,80 @@ def close_excel_file_if_open(file_path):
 _CSV_ENCODING = "utf-8-sig"
 
 
+class _CSVLines(TextIOBase):
+    """Replay sampled lines to pandas' line-oriented Python parser."""
+
+    def __init__(self, prefix, stream):
+        self.lines = chain(prefix, stream)
+
+    def __iter__(self):
+        return self.lines
+
+
+def _source_delimiter(lines):
+    header = lines[0].lstrip("\ufeff")
+    sample = [header, *lines[1:]]
+    # A sequence of snake_case identifiers is ambiguous. Preserve the names;
+    # callers can still select "_" explicitly when these are separate fields.
+    name = header.strip()
+    if ("_" in name and name.isidentifier() and name.islower()
+            and all(line.strip().isidentifier() for line in lines[1:] if line.strip())):
+        return ","
+
+    common = ",;\t|^~"
+    fallback = None
+    punctuation = string.punctuation + " \t"
+    for text, candidates in ((header, common), (header, None),
+                             ("".join(sample), punctuation), (header, punctuation)):
+        try:
+            sep = csv.Sniffer().sniff(text, delimiters=candidates).delimiter
+            records = csv.reader(sample, delimiter=sep, strict=True)
+            fields = next(records)
+            width = len(fields)
+            if width < 2 or (sep.isalnum() and not all(fields)):
+                continue
+            if fallback is None and (candidates == common or
+                                     (candidates is None and sep in string.punctuation)):
+                # The header can establish a punctuation delimiter even when
+                # every sampled record omits the trailing fields.
+                fallback = sep
+            widths = {len(row) for row in records if row}
+            # Short records are valid CSV. One complete row supports the guess;
+            # with only a header, preserve the header's own delimiter.
+            if not widths or max(widths) == width:
+                return sep
+        except (csv.Error, StopIteration):
+            continue
+    return fallback or ","
+
+
+def _read_source_csv(source, sep, encoding, **options):
+    if sep is not None:
+        return pandas.read_csv(source, sep=sep, encoding=encoding, **options)
+
+    # Use pandas' opener for the same compression, encoding and ownership rules.
+    with pandas.io.common.get_handle(source, "r", encoding=encoding, compression="infer") as handles:
+        stream = handles.handle
+        header = next((line for line in stream if line.rstrip("\r\n")), "")
+        prefix = [header]
+        size = len(header)
+        while len(prefix) < 12 and size < 65536:
+            line = next(stream, "")
+            if not line:
+                break
+            prefix.append(line)
+            size += len(line)
+        # A tab-only (or space-only) first record can contain unnamed fields.
+        # Let pandas see it. Use the first populated record to sniff the dialect.
+        sample_start = next((i for i, line in enumerate(prefix) if line.strip()), None)
+        if sample_start is None:
+            delimiter = "\t" if "\t" in header else " "
+        else:
+            delimiter = _source_delimiter(prefix[sample_start:])
+        lines = _CSVLines(prefix if header else (), stream)
+        return pandas.read_csv(lines, sep=delimiter, **options)
+
+
 def prepare_source(
     columns_to_keep,
     date="",
@@ -257,16 +430,10 @@ def prepare_source(
         print("DBG: legacy drop logic DISABLED")
         print(f"columns selected and available: {columns_to_keep}")
         prefix = f"{date}"
-        if infer:
-            file = pandas.read_csv(
-                base_path, sep=sep, encoding=encoding, on_bad_lines='warn',
-                engine='python', usecols=columns_to_keep,
-            )
-        else:
-            file = pandas.read_csv(
-                base_path, sep=sep, encoding=encoding, header=header_start, on_bad_lines='warn',
-                engine='python', usecols=columns_to_keep,
-            )
+        file = _read_source_csv(
+            base_path, sep, encoding, header="infer" if infer else header_start,
+            on_bad_lines="warn", engine="python", usecols=columns_to_keep,
+        )
 
         raw_column_list = list(file.columns)
         if white_list:
@@ -350,10 +517,25 @@ def prepare_cells(prefix="A", leng=-1, start=1, skip_after_four=False, *, legacy
     return cells
 
 
-def check_isnumber(value=None):
+def _zero_if_nonfinite(value):
+    if isinstance(value, str):
+        try:
+            number = float(value.replace(",", "."))
+        except ValueError:
+            return value
+        return value if math.isfinite(number) else 0
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else 0
+    if isinstance(value, Real) and not isinstance(value, Rational):
+        # Compare in the input's precision. Converting to float can overflow.
+        return value if -math.inf < value < math.inf else 0
+    return value
 
+
+def check_isnumber(value=None, *, zero_nonfinite=False):
     if isinstance(value, (int, float)):
-        return float(value)
+        number = float(value)
+        return 0 if zero_nonfinite and not math.isfinite(number) else number
     
     if isinstance(value, str):
         try:
@@ -361,9 +543,11 @@ def check_isnumber(value=None):
         except ValueError:
             return value
         # openpyxl writes non-finite numbers as blank cells.
-        return number if math.isfinite(number) else value
+        if math.isfinite(number):
+            return number
+        return 0 if zero_nonfinite else value
     
-    return value
+    return _zero_if_nonfinite(value) if zero_nonfinite else value
 
 
 def set_source(
@@ -393,8 +577,10 @@ def set_source(
     after every four entries, counting an included header as the first.
     legacy_skip_mode=True restores 1.2.3 overwrites only when skipping.
     """
-    raw_path = r"{}".format(file_path)
-    file_path = raw_path
+    if isinstance(file_path, (str, os.PathLike)):
+        file_path = os.fspath(file_path)
+    elif not hasattr(file_path, "write"):
+        file_path = str(file_path)
     clean_file = prepare_source(
         date=date_target,
         postfix=postfix,
@@ -476,6 +662,7 @@ def parse_range(
     end_row=None,
     start_column=None,
     end_column=None,
+    *, zero_nonfinite=False,
 ):
     """Read non-None cells left to right, then down. Omit end_row for one row."""
     if end_row is None:
@@ -491,24 +678,34 @@ def parse_range(
             min_row=start_row, max_row=end_row,
             min_col=start_column, max_col=end_column, values_only=True,
         ):
-            cell_values.extend(check_isnumber(cell) for cell in row if cell is not None)
+            cell_values.extend(check_isnumber(cell, zero_nonfinite=zero_nonfinite) for cell in row if cell is not None)
         return cell_values
     finally:
         workbook.close()
 
 
-def split_positives(numbers= None):
+def _split_value(value, zero_nonfinite):
+    if zero_nonfinite:
+        return _zero_if_nonfinite(value)
+    if isinstance(value, str) and value.strip().lower() in {"nan", "+nan", "-nan"}:
+        return 0
+    return value
+
+
+def split_positives(numbers= None, *, zero_nonfinite=False):
     positives= []
-    for x in numbers:
+    for value in numbers:
+        x = _split_value(value, zero_nonfinite)
         if x >= 0:
             positives.append(x)
         else:
             positives.append(0)
     return positives
 
-def split_negatives(numbers= None):
+def split_negatives(numbers= None, *, zero_nonfinite=False):
     negatives= []
-    for x in numbers:
+    for value in numbers:
+        x = _split_value(value, zero_nonfinite)
         if x <= 0:
             negatives.append(x)
         else:
@@ -516,11 +713,11 @@ def split_negatives(numbers= None):
     return negatives
 
 
-def split_on_header(header= None, target_header=None, source_list= None):
+def split_on_header(header= None, target_header=None, source_list= None, *, zero_nonfinite=False):
     if header== target_header:
 
-        positive_list= split_positives(source_list)
-        negative_list= split_negatives(source_list)
+        positive_list= split_positives(source_list, zero_nonfinite=zero_nonfinite)
+        negative_list= split_negatives(source_list, zero_nonfinite=zero_nonfinite)
 
         return {"positive_list": positive_list, "negative_list": negative_list}
     
@@ -533,7 +730,7 @@ def parse_split_lists(positive_sign= None, input= None):
         return input["negative_list"]
 
 
-def parse_from_excel(base_path, source_sheet, start_row, end_row, start_column, end_column, file_path, header, include_header, prefix_letter, start_int):
+def parse_from_excel(base_path, source_sheet, start_row, end_row, start_column, end_column, file_path, header, include_header, prefix_letter, start_int, *, zero_nonfinite=False):
     
     values = []
     
@@ -543,7 +740,8 @@ def parse_from_excel(base_path, source_sheet, start_row, end_row, start_column, 
     start_row=start_row,
     end_row=end_row,
     start_column=start_column,
-    end_column=end_column
+    end_column=end_column,
+    zero_nonfinite=zero_nonfinite,
     )
     
     values_len= len(values)

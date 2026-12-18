@@ -21,10 +21,10 @@ def book(tmp_path):
 def test_signatures(module):
     assert str(inspect.signature(module.parse_range)) == (
         "(source_path=None, sheet=None, start_row=None, end_row=None, "
-        "start_column=None, end_column=None)")
+        "start_column=None, end_column=None, *, zero_nonfinite=False)")
     assert str(inspect.signature(module.parse_from_excel)) == (
         "(base_path, source_sheet, start_row, end_row, start_column, end_column, "
-        "file_path, header, include_header, prefix_letter, start_int)")
+        "file_path, header, include_header, prefix_letter, start_int, *, zero_nonfinite=False)")
 
 
 @pytest.mark.parametrize("start,end,expected", [
@@ -87,3 +87,17 @@ def test_closes(book, case):
         else:
             api.parse_range(book, "Sheet")
         close.assert_called_once()
+
+
+@pytest.mark.parametrize("module,expected", [(api, [0, 0, -2]), (legacy, [0, 0])])
+def test_read_nonfinite_as_zero(tmp_path, module, expected):
+    path = tmp_path / "text.xlsx"
+    wb = Workbook()
+    wb.active.append(["NaN", None, "-INF"])
+    wb.active.append([-2])
+    wb.save(path)
+    wb.close()
+    assert module.parse_range(path, "Sheet", 1, 2, 1, 3, zero_nonfinite=True) == expected
+    mapping = module.parse_from_excel(path, "Sheet", 1, 2, 1, 3, "out.xlsx",
+                                      None, False, "D", 0, zero_nonfinite=True)
+    assert list(mapping["column_insert"].values()) == expected

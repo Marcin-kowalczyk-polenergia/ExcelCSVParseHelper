@@ -1,6 +1,10 @@
 """Run from the kit root after installing the wheel."""
 import inspect
+import io
+from contextlib import nullcontext
 import json
+import os
+from tempfile import SpooledTemporaryFile
 from importlib.metadata import distribution
 from pathlib import Path
 
@@ -101,3 +105,279 @@ def test_saved_cells(tmp_path, skip, legacy, start, header):
         assert [wb.active[f"AA{i}"].value for i in range(1, 21)] == expected
     finally:
         wb.close()
+
+
+@pytest.mark.parametrize(("split", "expected"), [
+    (helper.split_positives, [0, 0, 0, 0, 0, 3]),
+    (helper.split_negatives, [-2, 0, 0, 0, 0, 0]),
+])
+def test_split_handles_numeric_and_text_nan(split, expected):
+    assert split([-2, float("nan"), "NaN", " +nAn ", "-NAN", 3]) == expected
+    with pytest.raises(TypeError):
+        split(["unknown"])
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_bad_stream_save_preserves_original(strict):
+    from datetime import datetime, timezone
+    from io import BytesIO
+
+    stream = BytesIO()
+    Workbook().save(stream)
+    original = stream.getvalue()
+    data = {"A1": datetime(2026, 1, 1, tzinfo=timezone.utc)}
+    if strict:
+        with pytest.raises(TypeError, match="(?i)timezone"):
+            helper.insert_data_to_excel(stream, data, "Sheet", raise_on_error=True)
+    else:
+        assert helper.insert_data_to_excel(stream, data, "Sheet") is False
+    assert stream.getvalue() == original
+
+
+def test_stream_rewrite_replaces_old_archive():
+    from io import BytesIO
+    from random import Random
+    from string import ascii_letters
+
+    class ShortWriteStream(BytesIO):
+        def write(self, block):
+            assert len(block) <= 64 * 1024
+            return super().write(block[:8192])
+
+    source = BytesIO()
+    book = Workbook()
+    rng = Random(783)
+    for i in range(1, 81):
+        book.active.cell(i, 1, "".join(rng.choices(ascii_letters, k=2000)))
+    book.save(source)
+    stream = ShortWriteStream(source.getvalue())
+    assert helper.insert_data_to_excel(stream, {"B1": 47}, "Sheet", raise_on_error=True)
+    saved = load_workbook(stream)
+    try:
+        assert saved.active["B1"].value == 47
+    finally:
+        saved.close()
+    assert helper.insert_data_to_excel(stream, {f"A{i}": None for i in range(1, 81)}, "Sheet")
+    end_of_write = stream.tell()
+    assert len(stream.getvalue()) == end_of_write < len(source.getvalue())
+    saved = load_workbook(stream)
+    try:
+        assert saved.active["A1"].value is None
+        assert saved.active["B1"].value == 47
+    finally:
+        saved.close()
+
+
+@pytest.mark.parametrize("size", [32766, 32767, 32768])
+@pytest.mark.parametrize("strict", [False, True])
+def test_excel_text_limit_warns_only_on_truncation(tmp_path, size, strict):
+    import warnings
+
+    path = tmp_path / "report.xlsx"
+    Workbook().save(path)
+    text = "x" * size
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", UserWarning)
+        assert helper.insert_data_to_excel(path, {"B2": text}, "Sheet", raise_on_error=strict)
+    messages = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
+    if size > 32767:
+        assert len(messages) == 1
+        assert "Sheet!B2" in messages[0]
+        assert "32,768" in messages[0] and "32,767" in messages[0]
+    else:
+        assert messages == []
+    book = load_workbook(path)
+    try:
+        assert book.active["B2"].value == text[:32767]
+    finally:
+        book.close()
+
+
+def test_zero_nonfinite_write_and_split(tmp_path):
+    from decimal import Decimal
+
+    path = tmp_path / "report.xlsx"
+    Workbook().save(path)
+    values = [float("nan"), float("inf"), float("-inf"), " +NaN ", "+Infinity",
+              " -INF ", "1e999", Decimal("-Infinity")]
+    data = {f"A{i}": value for i, value in enumerate(values, 1)}
+    data.update(B1="2,45", B2="offline")
+    assert helper.insert_data_to_excel(path, data, "Sheet", zero_nonfinite=True)
+    saved = load_workbook(path)
+    try:
+        assert [saved.active[key].value for key in data] == [0] * len(values) + [2.45, "offline"]
+    finally:
+        saved.close()
+    split = helper.split_on_header("MW", "MW", [*values, -2, 3], zero_nonfinite=True)
+    assert split["positive_list"] == [0] * len(values) + [0, 3]
+    assert split["negative_list"] == [0] * len(values) + [-2, 0]
+    assert helper.split_positives([float("inf")]) == [float("inf")]
+    assert helper.split_negatives([float("-inf")]) == [float("-inf")]
+    with pytest.raises(TypeError):
+        helper.split_positives(["offline"], zero_nonfinite=True)
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_append_mode_preserves_original_workbook(tmp_path, strict, capsys):
+    path = tmp_path / "report.xlsx"
+    book = Workbook()
+    book.active["A1"] = "original"
+    book.save(path)
+    book.close()
+    original = path.read_bytes()
+    with path.open("a+b") as stream:
+        if strict:
+            with pytest.raises(ValueError, match="append mode"):
+                helper.insert_data_to_excel(stream, {"A1": None}, "Sheet", raise_on_error=True)
+        else:
+            assert helper.insert_data_to_excel(stream, {"A1": None}, "Sheet") is False
+            assert "append mode" in capsys.readouterr().out
+    assert path.read_bytes() == original
+    with path.open("r+b") as stream:
+        assert helper.insert_data_to_excel(stream, {"A1": 47}, "Sheet", raise_on_error=True)
+    saved = load_workbook(path)
+    try:
+        assert saved.active["A1"].value == 47
+    finally:
+        saved.close()
+
+
+@pytest.mark.parametrize("buffering", [0, 8192])
+@pytest.mark.parametrize("strict", [False, True])
+def test_hidden_append_descriptor_preserves_bytes(tmp_path, strict, buffering):
+    path = tmp_path / "report.xlsx"
+    book = Workbook()
+    book.save(path)
+    book.close()
+    original = path.read_bytes()
+    with os.fdopen(os.open(path, os.O_RDWR | os.O_APPEND), "r+b", buffering) as stream:
+        assert "a" not in stream.mode
+        if strict:
+            with pytest.raises(ValueError, match="append mode"):
+                helper.insert_data_to_excel(stream, {"A1": 47}, "Sheet", raise_on_error=True)
+        else:
+            assert helper.insert_data_to_excel(stream, {"A1": 47}, "Sheet") is False
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("buffering", [0, 8192])
+def test_read_write_descriptor_updates_and_reopens(tmp_path, buffering):
+    path = tmp_path / "report.xlsx"
+    book = Workbook()
+    book.save(path)
+    book.close()
+    with os.fdopen(os.open(path, os.O_RDWR), "r+b", buffering) as stream:
+        assert helper.insert_data_to_excel(stream, {"A1": 47}, "Sheet", raise_on_error=True)
+        assert not stream.closed
+    saved = load_workbook(path)
+    try:
+        assert saved.active["A1"].value == 47
+    finally:
+        saved.close()
+
+
+class WorkbookFile(io.FileIO):
+    pass
+
+
+class WorkbookBuffer(io.BufferedRandom):
+    pass
+
+
+@pytest.mark.parametrize(("raw_type", "buffer_type"), [
+    (WorkbookFile, None),
+    (WorkbookFile, io.BufferedRandom),
+    (io.FileIO, WorkbookBuffer),
+])
+@pytest.mark.parametrize("append", [False, True])
+def test_workbook_descriptor_subclasses(tmp_path, raw_type, buffer_type, append):
+    path = tmp_path / "report.xlsx"
+    book = Workbook()
+    book.active["A1"] = "old" * 5000
+    book.save(path)
+    book.close()
+    original = path.read_bytes()
+    flags = os.O_RDWR | (os.O_APPEND if append else 0)
+    with raw_type(os.open(path, flags), "r+b") as raw:
+        with (buffer_type(raw) if buffer_type else nullcontext(raw)) as stream:
+            assert "a" not in stream.mode
+            if append:
+                assert helper.insert_data_to_excel(stream, {"A1": None}, "Sheet") is False
+            else:
+                assert helper.insert_data_to_excel(stream, {"A1": None}, "Sheet", raise_on_error=True)
+    if append:
+        assert path.read_bytes() == original
+    saved = load_workbook(path)
+    try:
+        assert saved.active["A1"].value == ("old" * 5000 if append else None)
+    finally:
+        saved.close()
+
+
+def test_buffered_stream_visible_before_caller_closes_it(tmp_path):
+    path = tmp_path / "report.xlsx"
+    book = Workbook()
+    book.save(path)
+    book.close()
+    with path.open("r+b", buffering=64 * 1024) as stream:
+        assert helper.insert_data_to_excel(stream, {"B1": "updated"}, "Sheet")
+        saved = load_workbook(path)
+        try:
+            assert saved.active["B1"].value == "updated"
+        finally:
+            saved.close()
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_flush_failure_is_a_write_failure(strict):
+    from io import BytesIO
+
+    class FailingFlush(BytesIO):
+        def flush(self):
+            raise OSError("flush failed")
+
+    initial = BytesIO()
+    book = Workbook()
+    book.save(initial)
+    book.close()
+    stream = FailingFlush(initial.getvalue())
+    if strict:
+        with pytest.raises(OSError, match="flush failed"):
+            helper.insert_data_to_excel(stream, {"A1": 47}, "Sheet", raise_on_error=True)
+    else:
+        assert helper.insert_data_to_excel(stream, {"A1": 47}, "Sheet") is False
+
+
+def test_spooled_workbook_stays_in_memory():
+    with SpooledTemporaryFile(max_size=1024 * 1024) as stream:
+        book = Workbook()
+        book.save(stream)
+        book.close()
+        assert helper.insert_data_to_excel(stream, {"A1": 47}, "Sheet", raise_on_error=True)
+        assert not stream._rolled
+        stream.seek(0)
+        saved = load_workbook(stream)
+        try:
+            assert saved.active["A1"].value == 47
+        finally:
+            saved.close()
+
+
+def test_zero_nonfinite_preserves_large_rationals():
+    from fractions import Fraction
+
+    value = Fraction(10**400, 3)
+    assert helper.split_positives([value], zero_nonfinite=True) == [value]
+    assert helper.split_negatives([-value], zero_nonfinite=True) == [-value]
+
+
+def test_zero_nonfinite_extended_precision():
+    import numpy as np
+
+    if np.finfo(np.longdouble).maxexp <= np.finfo(float).maxexp:
+        pytest.skip("longdouble has no additional exponent range on this platform")
+    value = np.longdouble("1e400")
+    assert helper.split_positives([value], zero_nonfinite=True) == [value]
+    assert helper.split_negatives([-value], zero_nonfinite=True) == [-value]
+    for token in ("nan", "inf", "-inf"):
+        assert helper.check_isnumber(np.longdouble(token), zero_nonfinite=True) == 0
