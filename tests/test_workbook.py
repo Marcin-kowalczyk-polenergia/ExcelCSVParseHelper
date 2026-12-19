@@ -193,6 +193,32 @@ def test_excel_text_limit_warns_only_on_truncation(tmp_path, size, strict):
         book.close()
 
 
+def test_split_infinity_text_after_workbook_read(tmp_path):
+    path = tmp_path / "report.xlsx"
+    Workbook().save(path)
+    tokens = ["inf", "+INF", " -Inf ", "Infinity", "+infinity", "-INFINITY"]
+    cells = {f"A{i}": value for i, value in enumerate(tokens, 1)}
+    assert helper.insert_data_to_excel(path, cells, "Sheet", raise_on_error=True)
+    values = helper.parse_range(path, "Sheet", 1, len(tokens), 1, 1)
+    assert values == tokens
+
+    inf = float("inf")
+    assert helper.split_positives(values) == [inf, inf, 0, inf, inf, 0]
+    assert helper.split_negatives(values) == [0, 0, -inf, 0, 0, -inf]
+    for split in (helper.split_positives, helper.split_negatives):
+        assert split(values, zero_nonfinite=True) == [0] * len(tokens)
+
+
+@pytest.mark.parametrize("split", [helper.split_positives, helper.split_negatives])
+def test_split_decimal_nan_and_other_text(split):
+    from decimal import Decimal
+
+    assert split([Decimal("NaN"), Decimal("sNaN")]) == [0, 0]
+    for text in ("offline", "1e999"):
+        with pytest.raises(TypeError):
+            split([text])
+
+
 def test_zero_nonfinite_write_and_split(tmp_path):
     from decimal import Decimal
 
