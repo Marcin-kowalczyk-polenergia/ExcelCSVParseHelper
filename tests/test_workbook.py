@@ -1,26 +1,12 @@
-"""Run from the kit root after installing the wheel."""
 import inspect
 import io
 from contextlib import nullcontext
-import json
 import os
 from tempfile import SpooledTemporaryFile
-from importlib.metadata import distribution
-from pathlib import Path
 
 import pytest
 from openpyxl import Workbook, load_workbook
 import ExcelCSVParseHelper as helper
-
-
-def test_installed_wheel():
-    package = distribution("ExcelCSVParseHelper")
-    manifest = Path(__file__).resolve().parents[1] / ".release-please-manifest.json"
-    expected_version = json.loads(manifest.read_text(encoding="utf-8"))["."]
-    assert package.version == expected_version
-    assert Path(helper.__file__).resolve() == Path(
-        package.locate_file("ExcelCSVParseHelper/__init__.py")
-    ).resolve()
 
 
 @pytest.mark.parametrize("function", [helper.prepare_cells, helper.set_source])

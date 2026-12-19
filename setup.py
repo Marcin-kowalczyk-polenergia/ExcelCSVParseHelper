@@ -13,7 +13,7 @@ setup(
     description="Lightweight helper library for parsing and manipulating Excel and CSV files easily.",
     long_description=open("README.md", encoding="utf-8").read(),
     long_description_content_type="text/markdown",
-    packages=find_packages(),
+    packages=find_packages(exclude=("tests", "tests.*")),
     install_requires=[
         "pandas>=2.0",
         "openpyxl>=3.1.5",
