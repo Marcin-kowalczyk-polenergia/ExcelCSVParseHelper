@@ -7,6 +7,7 @@ import csv
 import gzip
 import string
 import math
+import logging
 import warnings
 import platform
 import subprocess
@@ -22,6 +23,8 @@ try:
     import fcntl
 except ImportError:
     fcntl = None
+
+_logger = logging.getLogger(__name__)
 
 # Windows-only optional dependencies (Excel process close/reopen helpers)
 _IS_WINDOWS = platform.system() == "Windows"
@@ -405,8 +408,8 @@ def prepare_source(
 ):
     # Let pandas preserve the encoding of streams opened by the caller.
     encoding = _CSV_ENCODING if isinstance(base_path, (str, os.PathLike)) else None
+    _logger.debug("Reading CSV source with legacy_drop=%s", legacy_drop)
     if legacy_drop:
-        print("DBG: legacy drop logic ENABLED")
         prefix = f"{date}"
         if infer:
             file = pandas.read_csv(base_path, sep=sep, encoding=encoding, on_bad_lines='warn')
@@ -418,7 +421,6 @@ def prepare_source(
         if white_list:
             for i in range(len(columns_to_keep)):
                 target_list.append(raw_column_list.pop(int(columns_to_keep[i])))
-                print(f"target list: {target_list}")
         if not white_list:
             clean_file = file.drop(columns=columns_to_drop)
         elif white_list:
@@ -427,8 +429,6 @@ def prepare_source(
         
         return clean_file
     else:
-        print("DBG: legacy drop logic DISABLED")
-        print(f"columns selected and available: {columns_to_keep}")
         prefix = f"{date}"
         file = _read_source_csv(
             base_path, sep, encoding, header="infer" if infer else header_start,
@@ -439,7 +439,6 @@ def prepare_source(
         if white_list:
             clean_file = file
         else:
-            print(file)
             clean_file = file.drop(columns=columns_to_drop, errors="ignore") if columns_to_drop else file
 
         end = None if range_of_interest_end == -1 else range_of_interest_end
@@ -687,8 +686,14 @@ def parse_range(
 def _split_value(value, zero_nonfinite):
     if zero_nonfinite:
         return _zero_if_nonfinite(value)
-    if isinstance(value, str) and value.strip().lower() in {"nan", "+nan", "-nan"}:
+    if isinstance(value, Decimal) and value.is_nan():
         return 0
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in {"nan", "+nan", "-nan"}:
+            return 0
+        if token in {"inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}:
+            return float(token)
     return value
 
 

@@ -196,6 +196,12 @@ such as `"NaN"`, `"+nan"`, and `" -NaN "` contribute zero to both lists.
 For example, `split_positives([-2, "NaN", 3])` returns `[0, 0, 3]`, and
 `split_negatives([-2, "NaN", 3])` returns `[-2, 0, 0]`.
 
+When splitting, decimal NaNs also contribute zero. Explicit infinity text
+such as `" -INF "` and `"+Infinity"` follows the same sign rules as numeric
+infinity. For example, `split_negatives(["-INF", "+Infinity"])` returns
+`[-inf, 0]`. Other text, including `"offline"` and `"1e999"`, still raises
+`TypeError` in the default splitters.
+
 To use numeric zero for **all three non-finite values** (NaN, positive infinity,
 and negative infinity), pass `zero_nonfinite=True` at the operation where you
 want the conversion. For example, `insert_data_to_excel(path, cells, "Data",

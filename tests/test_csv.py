@@ -4,6 +4,21 @@ import pytest
 from ExcelCSVParseHelper import prepare_source, sniff_delimiter, tag_scanner_csv_helper_v5 as scan
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_prepare_source_with_closed_stdout(tmp_path, monkeypatch, caplog, legacy):
+    path = tmp_path / "input.csv"
+    path.write_text("value,unit\nprivate-reading,kW\n", encoding="utf-8")
+    caplog.set_level("DEBUG", logger="ExcelCSVParseHelper.core")
+    with open(tmp_path / "output.txt", "w") as closed:
+        pass
+    with monkeypatch.context() as patch:
+        patch.setattr("sys.stdout", closed)
+        data = prepare_source(None, base_path=path, sep=",", white_list=False,
+                              columns_to_drop=["unit"], legacy_drop=legacy)
+    assert data.to_dict("list") == {"value": ["private-reading"]}
+    assert "private-reading" not in caplog.text
+
+
 @pytest.fixture(params=[".csv", ".csv.gz"])
 def cities(tmp_path, request):
     path = tmp_path / ("cities" + request.param)
