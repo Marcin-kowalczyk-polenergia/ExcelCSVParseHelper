@@ -1,12 +1,25 @@
-"""Guard against shipping tests or making pytest a runtime dependency."""
+"""Release checks run in the checkout against built artifacts."""
+import json
+from importlib.metadata import distribution
 from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 import tarfile
 import zipfile
 
 import pytest
+import ExcelCSVParseHelper as helper
 
 DIST = Path(__file__).resolve().parents[1] / "dist"
+
+
+def test_installed_distribution():
+    package = distribution("ExcelCSVParseHelper")
+    manifest = Path(__file__).resolve().parents[1] / ".release-please-manifest.json"
+    expected_version = json.loads(manifest.read_text(encoding="utf-8"))["."]
+    assert package.version == expected_version
+    assert Path(helper.__file__).resolve() == Path(
+        package.locate_file("ExcelCSVParseHelper/__init__.py")
+    ).resolve()
 
 
 @pytest.mark.parametrize("suffix", ["whl", "tar.gz"])
@@ -24,7 +37,14 @@ def test_distribution_contents(suffix):
     assert "ExcelCSVParseHelper/legacy.py" in files
     for name in files:
         path = PurePosixPath(name)
-        assert not {"tests", "test", ".pytest_cache", "__pycache__", ".venv"} & set(path.parts)
-        assert not path.name.startswith("test_") and not path.name.endswith("_test.py")
+        assert not {".pytest_cache", "__pycache__", ".venv"} & set(path.parts)
+        if suffix == "whl":
+            assert not {"tests", "test"} & set(path.parts)
+            assert not path.name.startswith("test_") and not path.name.endswith("_test.py")
+    if suffix == "tar.gz":
+        tests = Path(__file__).parent
+        expected = {p.relative_to(tests.parent).as_posix() for p in tests.rglob("*.py")
+                    if p != Path(__file__)}
+        assert {n for n in files if n.startswith("tests/")} == expected
     requirements = BytesParser().parsebytes(metadata).get_all("Requires-Dist", [])
     assert not any("pytest" in dep.lower() for dep in requirements)
