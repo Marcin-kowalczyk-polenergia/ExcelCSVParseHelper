@@ -68,6 +68,27 @@ def test_selected_header_drives_detection_and_workbook_mapping(tmp_path, sep):
         saved.close()
 
 
+@pytest.mark.parametrize("sep", ["\t", ";", "|", "^", "~", ":"])
+def test_comma_in_multiline_title_is_not_a_column_separator(sep):
+    from io import StringIO
+
+    text = f'meta{sep}"Daily\nLondon, UK"\nmeter{sep}status\nM01{sep}ALARM\n'
+    frame = prepare_source(None, base_path=StringIO(text), infer=False, header_start=1)
+    assert frame.to_dict("list") == {"meter": ["M01"], "status": ["ALARM"]}
+
+
+@pytest.mark.parametrize("body", ["", "M01\n", "M01\tLondon, UK\n"])
+def test_multiline_title_with_ambiguous_or_missing_data(body):
+    from io import StringIO
+    from pandas.testing import assert_frame_equal
+
+    text = 'meta\t"Daily\nLondon, UK"\nmeter\tstatus\n' + body
+    frame = prepare_source(None, base_path=StringIO(text), infer=False, header_start=1)
+    expected = prepare_source(None, base_path=StringIO(text), infer=False, header_start=1, sep="\t")
+    assert list(frame) == ["meter", "status"]
+    assert_frame_equal(frame, expected)
+
+
 @pytest.mark.parametrize("sep", [";", ":"])
 def test_explicit_header_after_long_preamble_on_forward_only_stream(sep):
     from io import StringIO, UnsupportedOperation

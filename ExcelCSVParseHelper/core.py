@@ -404,13 +404,21 @@ def _later_header_delimiter(cache, stream, index):
     # prospective dialect, then check it against the selected header.
     candidates = list(",;\t|^~")
     fallback = ","
+    best_evidence = None
     for candidate in candidates:
         lines = _replay_probe(cache, stream)
         records = csv.reader(lines, delimiter=candidate)
+        multiline = False
+        literal_quote = False
         remaining = index
         try:
             while remaining:
+                start = records.line_num
                 record = next(records)
+                if not literal_quote:
+                    literal_quote = any('"' in field for field in record)
+                if records.line_num > start + 1:
+                    multiline = True
                 if len(record) > 1 or (record and record[0].strip()):
                     remaining -= 1
             sample = _source_sample(lines)
@@ -423,9 +431,19 @@ def _later_header_delimiter(cache, stream, index):
                 candidates.extend(c for c in sorted(punctuation)
                                   if c != '"' and c not in candidates)
             if delimiter == candidate and sample:
-                header = next(csv.reader(sample, delimiter=delimiter))
-                if len(header) > 1:
-                    return delimiter
+                rows = csv.reader(sample, delimiter=delimiter)
+                width = len(next(rows))
+                if width > 1:
+                    # A different dialect may stop inside a quoted title and
+                    # see its punctuation as a header. Prefer a complete
+                    # multiline preamble, then a matching data-row width.
+                    confirmed = any(len(row) == width for row in rows)
+                    if confirmed and (multiline or not literal_quote):
+                        return delimiter
+                    evidence = (multiline, confirmed)
+                    if best_evidence is None or evidence > best_evidence:
+                        best_evidence = evidence
+                        fallback = delimiter
             elif delimiter not in candidates:
                 candidates.append(delimiter)
         except (csv.Error, StopIteration):
