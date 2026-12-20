@@ -352,6 +352,21 @@ def test_separator_in_report_title_does_not_override_late_comma_record(tmp_path)
     assert selected.iat[-1, 0] == "OK;2"
 
 
+def test_prepare_source_replays_os_pipe():
+    import os
+
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "r", encoding="utf-8") as stream:
+        with os.fdopen(writer, "w", encoding="utf-8") as output:
+            output.write("site;region,status;code\nParis;FR;1\nRome;IT,OK;2\n")
+        selected = prepare_source([1], base_path=stream)
+
+    assert list(selected) == ["status;code"]
+    assert len(selected) == 2
+    assert selected.iloc[:1, 0].isna().all()
+    assert selected.iat[1, 0] == "OK;2"
+
+
 @pytest.mark.parametrize("seekable", [False, True])
 def test_sniff_accepts_short_reads_before_eof(seekable):
     from io import StringIO, UnsupportedOperation

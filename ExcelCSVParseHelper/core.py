@@ -1,5 +1,6 @@
 import pandas
 import os
+import stat
 import datetime
 from decimal import Decimal
 from numbers import Integral, Rational, Real
@@ -540,6 +541,12 @@ def _replay_probe(cache, stream):
 def _rewinder(stream):
     """Return a way to restart at the caller's position, if seeking works."""
     try:
+        # A Windows pipe can accept seek(0) without replaying any bytes.
+        if _IS_WINDOWS:
+            buffer = getattr(stream, "buffer", stream)
+            raw = getattr(buffer, "raw", buffer)
+            if isinstance(raw, FileIO) and stat.S_ISFIFO(os.fstat(raw.fileno()).st_mode):
+                return None
         start = stream.tell()
         stream.seek(start)
     except Exception:
