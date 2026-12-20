@@ -79,6 +79,9 @@ the fields present in each record and continues past short records.
 These records still count toward the returned row number. A missing field
 does not match an exact empty-string search. An explicitly empty field
 does. Negative indices count from the end of each individual record.
+When delimiter sniffing is inconclusive on short rows, the scanner tries the
+allowed separators against the header and data records. A full-width data row
+can confirm the separator even if another row omits trailing fields.
 Unknown header names still raise `ValueError` when selecting by name.
 
 ## Upgrade notes for 1.2.4
@@ -191,10 +194,25 @@ Since 1.3.3, writing the string `"NaN"` to a cell and reading it with
 `parse_range` preserves the text. When reading a CSV, pandas can interpret
 the same token as a missing value before it reaches the workbook writer.
 
+For CSV infinity markers in an otherwise numeric column, pass
+`dtype={"power": str}` to `prepare_source` or `set_source` to preserve the
+spelling of tokens such as `-INF` and `+Infinity`. The workbook writer then
+keeps those tokens as text and converts finite numeric strings as usual.
+Omitting `dtype` uses pandas' usual column types. A numeric infinity written
+with the defaults can reopen as a blank cell. Use `zero_nonfinite=True` on
+the writer if the report calls for zero. pandas' missing-value recognition
+still applies when a string dtype is requested.
+
 Both sign splitters keep one output entry per input. Floating-point NaN and text
 such as `"NaN"`, `"+nan"`, and `" -NaN "` contribute zero to both lists.
 For example, `split_positives([-2, "NaN", 3])` returns `[0, 0, 3]`, and
 `split_negatives([-2, "NaN", 3])` returns `[-2, 0, 0]`.
+
+When splitting, decimal NaNs also contribute zero. Explicit infinity text
+such as `" -INF "` and `"+Infinity"` follows the same sign rules as numeric
+infinity. For example, `split_negatives(["-INF", "+Infinity"])` returns
+`[-inf, 0]`. Other text, including `"offline"` and `"1e999"`, still raises
+`TypeError` in the default splitters.
 
 To use numeric zero for **all three non-finite values** (NaN, positive infinity,
 and negative infinity), pass `zero_nonfinite=True` at the operation where you
@@ -215,11 +233,19 @@ The CSV scanner and delimiter lookup accept string paths and text filesystem
 paths such as `pathlib.Path`, including for gzip files.
 
 With the default parser, omitting `sep` lets `prepare_source` infer the
-delimiter. Short records can omit trailing fields. A header such as `A_B`
+delimiter. With `infer=False, header_start=1`, it uses the second CSV record
+as the header, so a one-field report title above a TSV or semicolon-delimited
+table can be read without specifying `sep`. Short records can omit trailing fields. A header such as `A_B`
 can describe two columns even in an empty table. A single column headed
 `power_meter` with identifier values such as `main_meter` keeps its name.
 The same text could describe an underscore-delimited table. Pass `sep="_"`
 for that interpretation, or specify the delimiter whenever the format is known.
+
+When a header mixes separators, detection can use the number of fields and
+the widths of sampled records to break a tie. For example, a semicolon table
+can have a single column named `city,state`. Short rows are allowed, and a
+header-only file gives less evidence. When you know the format, pass `sep` to
+`prepare_source` or `delimiter` to `tag_scanner_csv_helper_v5` to select it directly.
 
 For a semicolon-delimited file named `input.csv` with columns `value` and
 `unit`, either call below returns a DataFrame containing only `value`.

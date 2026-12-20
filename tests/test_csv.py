@@ -4,6 +4,21 @@ import pytest
 from ExcelCSVParseHelper import prepare_source, sniff_delimiter, tag_scanner_csv_helper_v5 as scan
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_prepare_source_with_closed_stdout(tmp_path, monkeypatch, caplog, legacy):
+    path = tmp_path / "input.csv"
+    path.write_text("value,unit\nprivate-reading,kW\n", encoding="utf-8")
+    caplog.set_level("DEBUG", logger="ExcelCSVParseHelper.core")
+    with open(tmp_path / "output.txt", "w") as closed:
+        pass
+    with monkeypatch.context() as patch:
+        patch.setattr("sys.stdout", closed)
+        data = prepare_source(None, base_path=path, sep=",", white_list=False,
+                              columns_to_drop=["unit"], legacy_drop=legacy)
+    assert data.to_dict("list") == {"value": ["private-reading"]}
+    assert "private-reading" not in caplog.text
+
+
 @pytest.fixture(params=[".csv", ".csv.gz"])
 def cities(tmp_path, request):
     path = tmp_path / ("cities" + request.param)
@@ -26,6 +41,234 @@ def cities(tmp_path, request):
 ])
 def test_short_records(cities, word, options, expected):
     assert scan(cities, word, delimiter=",", exact=True, **options) == expected
+
+
+@pytest.mark.parametrize("sep", [",", ";", "\t", "|", "^", "~", ":"])
+def test_selected_header_drives_detection_and_workbook_mapping(tmp_path, sep):
+    import csv
+    from openpyxl import Workbook, load_workbook
+    from ExcelCSVParseHelper import set_source, insert_data_to_excel
+
+    source = tmp_path / "readings.csv"
+    with source.open("w", encoding="utf-8-sig", newline="") as out:
+        writer = csv.writer(out, delimiter=sep)
+        writer.writerows([["Daily report"], ["power_meter", "V", "Ł"],
+                          [f"main{sep}meter", 231, "Łódź"], ["backup", 228, "Łeba"]])
+    target = tmp_path / "report.xlsx"
+    book = Workbook()
+    book.save(target)
+    book.close()
+    mapping = set_source(["V"], base_path=source, file_path=target, column_target="V",
+                         prefix_letter="A", start_int=0, infer=False, header_start=1)
+    assert insert_data_to_excel(target, mapping["column_insert"], "Sheet", raise_on_error=True)
+    saved = load_workbook(target)
+    try:
+        assert list(saved.active.values) == [(231,), (228,)]
+    finally:
+        saved.close()
+
+
+@pytest.mark.parametrize("sep", ["\t", ";", "|", "^", "~", ":"])
+def test_comma_in_multiline_title_is_not_a_column_separator(sep):
+    from io import StringIO
+
+    text = f'meta{sep}"Daily\nLondon, UK"\nmeter{sep}status\nM01{sep}ALARM\n'
+    frame = prepare_source(None, base_path=StringIO(text), infer=False, header_start=1)
+    assert frame.to_dict("list") == {"meter": ["M01"], "status": ["ALARM"]}
+
+
+@pytest.mark.parametrize(("sep", "header", "rows", "column", "keyword"), [
+    (";", "id; city,state;contry;ppulation;eu_membership",
+     ["1;Warsaw, MZ;PL;1860000;yes", "2;Boston, MA;US;675000;no"], "eu_membership", "no"),
+    (",", "id;machine_tag,production,series,model",
+     ["1;M_01,220,A,X", "2;M_02,195,B,Y"], "model", "Y"),
+])
+@pytest.mark.parametrize("body", ["full", "short_first", "empty"])
+def test_mixed_punctuation_in_export_header(tmp_path, sep, header, rows, column, keyword, body):
+    path = tmp_path / "report.csv"
+    if body == "short_first":
+        rows = [rows[0].rsplit(sep, 1)[0], rows[1]]
+    elif body == "empty":
+        rows = []
+    path.write_text("\n".join([header, *rows]) + "\n", encoding="utf-8")
+    frame = prepare_source(None, base_path=path)
+    assert list(frame) == header.split(sep)
+    assert frame.equals(prepare_source(None, base_path=path, sep=sep))
+    assert scan(path, keyword, columns_by_name=[column], exact=True) == (3 if rows else -1)
+
+
+@pytest.mark.parametrize("text", [
+    "id; city,state;country;population;eu_member\nM01,OK\nM02,ALARM\n",
+    "id;tag;a;b;c,status\nM01;unit;a;b;c,OK\nM02;unit;a;b;c\n",
+    '"id;tag;a;b;c",status\n"M01;unit;a;b;c",OK\n',
+])
+def test_header_punctuation_cannot_outvote_comma_data_or_quoted_fields(tmp_path, text):
+    path = tmp_path / "report.csv"
+    path.write_text(text, encoding="utf-8")
+    actual = prepare_source(None, base_path=path)
+    assert actual.equals(prepare_source(None, base_path=path, sep=","))
+
+
+def test_explicit_comma_overrides_wider_semicolon_header(tmp_path):
+    path = tmp_path / "report.csv"
+    text = "id;city,state;country;population;eu_member\n1;Warsaw,PL;PL;100;yes\n"
+    path.write_text(text, encoding="utf-8")
+    frame = prepare_source(None, base_path=path, sep=",")
+    assert frame.to_dict("list") == {"id;city": ["1;Warsaw"], "state;country;population;eu_member": ["PL;PL;100;yes"]}
+    assert scan(path, "1;Warsaw", delimiter=",", columns_by_name=["id;city"], exact=True) == 2
+    assert sniff_delimiter(path, [","]) == ","
+
+
+@pytest.mark.parametrize("sep", [",", "\t", ";", "|", "^", "~", ":"])
+def test_plain_export_auto_detects_columns_and_numeric_values(sep):
+    from io import StringIO
+
+    text = (f"meter_id{sep}count{sep}price\r\n"
+            f"M01{sep}0{sep}17.25\r\nM02{sep}3{sep}-2.50\r\n")
+    frame = prepare_source(None, base_path=StringIO(text))
+    assert frame.to_dict("list") == {
+        "meter_id": ["M01", "M02"], "count": [0, 3], "price": [17.25, -2.5],
+    }
+
+
+@pytest.mark.parametrize("sep", [";", "\t", "|", "^", "~", ":"])
+@pytest.mark.parametrize("preamble", [False, True])
+def test_csv_header_contains_a_comma_in_a_field_name(sep, preamble):
+    import csv
+    from io import StringIO
+
+    rows = [["meter", "status", "Site, region"], ["M01", "OK", "Łódź, PL"],
+            ["M02", "ALARM", 'unit "V"'], ["M03", "OK", "south"]]
+    source = StringIO()
+    writer = csv.writer(source, delimiter=sep)
+    if preamble:
+        writer.writerow(["meta", "daily"])
+    writer.writerows(rows)
+    source.seek(0)
+    frame = prepare_source(None, base_path=source, infer=False, header_start=int(preamble))
+    assert list(frame) == rows[0]
+    assert frame.values.tolist() == rows[1:]
+
+
+@pytest.mark.parametrize("sep", [";", "\t", "|", "^", "~", ":"])
+@pytest.mark.parametrize("short", [True, False])
+def test_comma_csv_with_repeated_punctuation_in_a_field(sep, short):
+    from io import StringIO
+
+    last = f"Łódź{sep}PL" if short else f'Łódź{sep}PL,"ALARM, high"'
+    text = f"site{sep}region,status\nParis{sep}FR,OK\n{last}\n"
+    frame = prepare_source(None, base_path=StringIO(text))
+    assert list(frame) == [f"site{sep}region", "status"]
+    assert frame.fillna("").values.tolist() == [
+        [f"Paris{sep}FR", "OK"], [f"Łódź{sep}PL", "" if short else "ALARM, high"],
+    ]
+
+
+def test_identical_bytes_can_also_be_read_as_semicolon_with_explicit_separator():
+    from io import StringIO
+
+    text = "site;region,status\nParis;FR,OK\nŁódź;PL\n"
+    frame = prepare_source(None, base_path=StringIO(text), sep=";")
+    assert frame.to_dict("list") == {"site": ["Paris", "Łódź"], "region,status": ["FR,OK", "PL"]}
+
+
+@pytest.mark.parametrize("sep", [";", "\t", ":"])
+def test_selected_header_uses_metadata_when_two_separators_fit_the_table(sep):
+    from io import StringIO
+
+    text = (f'meta{sep}"Daily\nLondon, UK"\n'
+            f'meter{sep}status{sep}Site, region\nM01{sep}ALARM{sep}Paris, FR\n')
+    frame = prepare_source(None, base_path=StringIO(text), infer=False, header_start=1)
+    assert frame.to_dict("list") == {"meter": ["M01"], "status": ["ALARM"],
+                                      "Site, region": ["Paris, FR"]}
+
+
+@pytest.mark.parametrize("body", ["", "M01\n", "M01\tLondon, UK\n"])
+def test_multiline_title_with_ambiguous_or_missing_data(body):
+    from io import StringIO
+    from pandas.testing import assert_frame_equal
+
+    text = 'meta\t"Daily\nLondon, UK"\nmeter\tstatus\n' + body
+    frame = prepare_source(None, base_path=StringIO(text), infer=False, header_start=1)
+    expected = prepare_source(None, base_path=StringIO(text), infer=False, header_start=1, sep="\t")
+    assert list(frame) == ["meter", "status"]
+    assert_frame_equal(frame, expected)
+
+
+@pytest.mark.parametrize("sep", [";", ":"])
+def test_explicit_header_after_long_preamble_on_forward_only_stream(sep):
+    from io import StringIO, UnsupportedOperation
+
+    class ForwardOnly(StringIO):
+        def seek(self, *args):
+            raise UnsupportedOperation("seek")
+
+    rows = "".join(f"A;{i}\n" for i in range(50))
+    source = ForwardOnly(("title " + "x" * 2048 + "\n") * 40
+                         + ('\nmeta;"two\nlines"\nitem;value\n' + rows).replace(";", sep))
+    frame = prepare_source(None, base_path=source, infer=False, header_start=41)
+    assert frame.to_dict("list") == {"item": ["A"] * 50, "value": list(range(50))}
+    assert not source.closed
+
+
+@pytest.mark.parametrize("sep", [";", "\t", "|", "^", "~"])
+@pytest.mark.parametrize("compressed", [False, True])
+def test_auto_scan_finds_alarm_after_short_record(tmp_path, sep, compressed):
+    import csv
+
+    path = tmp_path / ("meters.csv.gz" if compressed else "meters.csv")
+    opener = gzip.open if compressed else open
+    with opener(path, "wt", encoding="utf-8-sig", newline="") as out:
+        writer = csv.writer(out, delimiter=sep)
+        writer.writerows([["meter", "status"], ["M01", "OK"], ["M02"],
+                          ["M03", "ALARM"]])
+    for columns in ({"columns": [1]}, {"columns_by_name": ["status"]}):
+        assert scan(path, "ALARM", exact=True, **columns) == 4
+        assert scan(path, "MISSING", exact=True, **columns) == -1
+
+
+def test_ragged_sniff_respects_candidates_and_restores_position():
+    from io import StringIO
+
+    source = StringIO("skip\nmeter:status\nM01:OK\nM02\nM03:ALARM\n")
+    source.readline()
+    pos = source.tell()
+    assert sniff_delimiter(source, [",", ";"]) is None
+    assert source.tell() == pos
+    assert sniff_delimiter(source, iter([":"])) == ":"
+    assert source.tell() == pos
+
+
+def test_ragged_sniff_leaves_ambiguous_format_undecided():
+    from io import StringIO
+
+    source = StringIO("a;b|c\n1;2|3\n4\n5;6|7\n")
+    assert sniff_delimiter(source, [";", "|"]) is None
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_csv_infinity_spelling_survives_workbook_when_requested(tmp_path, legacy):
+    from openpyxl import Workbook, load_workbook
+    from ExcelCSVParseHelper import set_source, insert_data_to_excel
+
+    source = tmp_path / "readings.csv"
+    source.write_text("power;meter\n-3;10\n-INF;20\n+Infinity;30\n", encoding="utf-8")
+    options = dict(base_path=source, sep=";", legacy_drop=legacy)
+    inferred = prepare_source(None, white_list=False, columns_to_drop=[], **options)
+    assert inferred["power"].tolist() == [-3, -float("inf"), float("inf")]
+    target = tmp_path / "report.xlsx"
+    book = Workbook()
+    book.save(target)
+    book.close()
+    mapping = set_source(None, white_list=False, columns_to_drop=[], file_path=target,
+                         prefix_letter="A", start_int=0, column_target="power",
+                         dtype={"power": str}, **options)
+    assert insert_data_to_excel(target, mapping["column_insert"], "Sheet", raise_on_error=True)
+    saved = load_workbook(target)
+    try:
+        assert list(saved.active.values) == [(-3,), ("-INF",), ("+Infinity",)]
+    finally:
+        saved.close()
 
 
 def test_unknown_column(cities):
