@@ -97,6 +97,33 @@ def test_mixed_punctuation_in_export_header(tmp_path, sep, header, rows, column,
     assert scan(path, keyword, columns_by_name=[column], exact=True) == (3 if rows else -1)
 
 
+@pytest.mark.parametrize("sep", [";", "\t", "|", "^", "~", ":"])
+def test_comma_only_in_middle_column_name(tmp_path, sep):
+    path = tmp_path / "readings.csv"
+    text = f"meter{sep}Power, kW{sep}status\r\nM01{sep}12{sep}ALARM\r\n"
+    path.write_bytes(text.encode("utf-8-sig"))
+    frame = prepare_source(None, base_path=path)
+    assert frame.to_dict("list") == {"meter": ["M01"], "Power, kW": [12], "status": ["ALARM"]}
+
+
+def test_multiline_title_preserves_comma_when_all_records_are_short():
+    from io import StringIO
+
+    text = 'meta,"Daily\nLondon, UK"\nsite;region,status;code\nParis;FR;1\nRome;IT;2\n'
+    frame = prepare_source(None, base_path=StringIO(text), infer=False, header_start=1)
+    assert list(frame) == ["site;region", "status;code"]
+    assert frame["site;region"].tolist() == ["Paris;FR;1", "Rome;IT;2"]
+
+
+def test_short_comma_record_followed_by_two_fields(tmp_path):
+    path = tmp_path / "readings.csv"
+    path.write_text("site;region,status;code\nParis;FR;1\nRome;IT,OK;2\n", encoding="utf-8")
+    frame = prepare_source(None, base_path=path)
+    assert frame.fillna("").to_dict("list") == {
+        "site;region": ["Paris;FR;1", "Rome;IT"], "status;code": ["", "OK;2"],
+    }
+
+
 @pytest.mark.parametrize("text", [
     "id; city,state;country;population;eu_member\nM01,OK\nM02,ALARM\n",
     "id;tag;a;b;c,status\nM01;unit;a;b;c,OK\nM02;unit;a;b;c\n",

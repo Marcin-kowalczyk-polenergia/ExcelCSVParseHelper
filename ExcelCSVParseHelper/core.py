@@ -357,7 +357,7 @@ def _sample_layout(sample, delimiter):
     return _CSVLayout(header, widths, quotes)
 
 
-def _wider_header(layouts):
+def _wider_header(layouts, *, min_gap=2):
     # A list inside one field can repeat punctuation arbitrarily often.
     # Use width only for a clear two-dialect choice with independent fields.
     plausible = [(sep, table) for sep, table in layouts.items() if table is not None]
@@ -365,7 +365,7 @@ def _wider_header(layouts):
         return None
     (sep, wide), (other, narrow) = sorted(plausible, key=lambda item: -len(item[1].header))
     width = len(wide.header)
-    if width < len(narrow.header) + 2 or not all(field.strip() for field in wide.header):
+    if width < len(narrow.header) + min_gap or not all(field.strip() for field in wide.header):
         return None
     if wide.quotes > narrow.quotes or wide.widths.count(width) * 2 < len(wide.widths):
         return None
@@ -378,7 +378,7 @@ def _wider_header(layouts):
     return None
 
 
-def _source_delimiter(lines):
+def _source_delimiter(lines, *, preamble=False):
     header = lines[0].lstrip("\ufeff")
     sample = [header, *lines[1:]]
     # A sequence of snake_case identifiers is ambiguous. Preserve the names;
@@ -392,11 +392,17 @@ def _source_delimiter(lines):
     candidates = [sep for sep in common + ":" if sep in header]
     if len(candidates) > 1:
         layouts = {sep: _sample_layout(sample, sep) for sep in candidates}
-        wider = _wider_header(layouts)
-        if wider is not None:
-            return wider
         complete = [sep for sep, layout in layouts.items() if layout and layout.rectangular]
         comma = layouts.get(",")
+        # A comma in a column name may be the only comma in the sample.
+        # Allow a one-column lead only if another dialect fits every row
+        # and there is no preamble to corroborate the comma interpretation.
+        min_gap = 2
+        if not preamble and len(complete) == 1 and comma and max(comma.widths, default=0) == 1:
+            min_gap = 1
+        wider = _wider_header(layouts, min_gap=min_gap)
+        if wider is not None:
+            return wider
         # A missing trailing field is valid in a comma export. Repeated
         # punctuation alone cannot distinguish that file from a rectangular
         # table. Quoting can independently corroborate the other dialect.
@@ -447,13 +453,13 @@ def _source_sample(stream):
     return prefix if header else []
 
 
-def _sample_delimiter(prefix):
+def _sample_delimiter(prefix, *, preamble=False):
     # A tab-only (or space-only) first record can contain unnamed fields.
     # Let pandas see it. Use the first populated record to sniff the dialect.
     sample_start = next((i for i, line in enumerate(prefix) if line.strip()), None)
     if sample_start is None:
         return "\t" if prefix and "\t" in prefix[0] else " "
-    return _source_delimiter(prefix[sample_start:])
+    return _source_delimiter(prefix[sample_start:], preamble=preamble)
 
 
 def _replay_probe(cache, stream):
@@ -493,7 +499,7 @@ def _later_header_delimiter(cache, stream, index):
             sample = _source_sample(lines)
             # When the table alone fits two dialects, the metadata can
             # corroborate one of them. Check the same separator in both.
-            delimiter = _sample_delimiter(sample)
+            delimiter = _sample_delimiter(sample, preamble=True)
             if structured_preamble and not literal_quote:
                 layout = _sample_layout(sample, candidate)
                 if layout and layout.widths and (layout.rectangular or candidate == delimiter):
