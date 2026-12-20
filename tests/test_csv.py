@@ -43,6 +43,107 @@ def test_short_records(cities, word, options, expected):
     assert scan(cities, word, delimiter=",", exact=True, **options) == expected
 
 
+@pytest.mark.parametrize("sep", [",", ";", "\t", "|", "^", "~", ":"])
+def test_selected_header_drives_detection_and_workbook_mapping(tmp_path, sep):
+    import csv
+    from openpyxl import Workbook, load_workbook
+    from ExcelCSVParseHelper import set_source, insert_data_to_excel
+
+    source = tmp_path / "readings.csv"
+    with source.open("w", encoding="utf-8-sig", newline="") as out:
+        writer = csv.writer(out, delimiter=sep)
+        writer.writerows([["Daily report"], ["power_meter", "V", "Ł"],
+                          [f"main{sep}meter", 231, "Łódź"], ["backup", 228, "Łeba"]])
+    target = tmp_path / "report.xlsx"
+    book = Workbook()
+    book.save(target)
+    book.close()
+    mapping = set_source(["V"], base_path=source, file_path=target, column_target="V",
+                         prefix_letter="A", start_int=0, infer=False, header_start=1)
+    assert insert_data_to_excel(target, mapping["column_insert"], "Sheet", raise_on_error=True)
+    saved = load_workbook(target)
+    try:
+        assert list(saved.active.values) == [(231,), (228,)]
+    finally:
+        saved.close()
+
+
+@pytest.mark.parametrize("sep", [";", ":"])
+def test_explicit_header_after_long_preamble_on_forward_only_stream(sep):
+    from io import StringIO, UnsupportedOperation
+
+    class ForwardOnly(StringIO):
+        def seek(self, *args):
+            raise UnsupportedOperation("seek")
+
+    rows = "".join(f"A;{i}\n" for i in range(50))
+    source = ForwardOnly(("title " + "x" * 2048 + "\n") * 40
+                         + ('\nmeta;"two\nlines"\nitem;value\n' + rows).replace(";", sep))
+    frame = prepare_source(None, base_path=source, infer=False, header_start=41)
+    assert frame.to_dict("list") == {"item": ["A"] * 50, "value": list(range(50))}
+    assert not source.closed
+
+
+@pytest.mark.parametrize("sep", [";", "\t", "|", "^", "~"])
+@pytest.mark.parametrize("compressed", [False, True])
+def test_auto_scan_finds_alarm_after_short_record(tmp_path, sep, compressed):
+    import csv
+
+    path = tmp_path / ("meters.csv.gz" if compressed else "meters.csv")
+    opener = gzip.open if compressed else open
+    with opener(path, "wt", encoding="utf-8-sig", newline="") as out:
+        writer = csv.writer(out, delimiter=sep)
+        writer.writerows([["meter", "status"], ["M01", "OK"], ["M02"],
+                          ["M03", "ALARM"]])
+    for columns in ({"columns": [1]}, {"columns_by_name": ["status"]}):
+        assert scan(path, "ALARM", exact=True, **columns) == 4
+        assert scan(path, "MISSING", exact=True, **columns) == -1
+
+
+def test_ragged_sniff_respects_candidates_and_restores_position():
+    from io import StringIO
+
+    source = StringIO("skip\nmeter:status\nM01:OK\nM02\nM03:ALARM\n")
+    source.readline()
+    pos = source.tell()
+    assert sniff_delimiter(source, [",", ";"]) is None
+    assert source.tell() == pos
+    assert sniff_delimiter(source, iter([":"])) == ":"
+    assert source.tell() == pos
+
+
+def test_ragged_sniff_leaves_ambiguous_format_undecided():
+    from io import StringIO
+
+    source = StringIO("a;b|c\n1;2|3\n4\n5;6|7\n")
+    assert sniff_delimiter(source, [";", "|"]) is None
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_csv_infinity_spelling_survives_workbook_when_requested(tmp_path, legacy):
+    from openpyxl import Workbook, load_workbook
+    from ExcelCSVParseHelper import set_source, insert_data_to_excel
+
+    source = tmp_path / "readings.csv"
+    source.write_text("power;meter\n-3;10\n-INF;20\n+Infinity;30\n", encoding="utf-8")
+    options = dict(base_path=source, sep=";", legacy_drop=legacy)
+    inferred = prepare_source(None, white_list=False, columns_to_drop=[], **options)
+    assert inferred["power"].tolist() == [-3, -float("inf"), float("inf")]
+    target = tmp_path / "report.xlsx"
+    book = Workbook()
+    book.save(target)
+    book.close()
+    mapping = set_source(None, white_list=False, columns_to_drop=[], file_path=target,
+                         prefix_letter="A", start_int=0, column_target="power",
+                         dtype={"power": str}, **options)
+    assert insert_data_to_excel(target, mapping["column_insert"], "Sheet", raise_on_error=True)
+    saved = load_workbook(target)
+    try:
+        assert list(saved.active.values) == [(-3,), ("-INF",), ("+Infinity",)]
+    finally:
+        saved.close()
+
+
 def test_unknown_column(cities):
     with pytest.raises(ValueError, match="not found"):
         scan(cities, "Ankara", columns_by_name=["country"], delimiter=",")
