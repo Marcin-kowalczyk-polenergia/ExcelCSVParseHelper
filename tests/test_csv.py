@@ -98,12 +98,29 @@ def test_mixed_punctuation_in_export_header(tmp_path, sep, header, rows, column,
 
 
 @pytest.mark.parametrize("sep", [";", "\t", "|", "^", "~", ":"])
-def test_comma_only_in_middle_column_name(tmp_path, sep):
+@pytest.mark.parametrize("position", range(3), ids=["first", "middle", "last"])
+@pytest.mark.parametrize("label", ["Power,kW", "Power, kW"])
+@pytest.mark.parametrize("title", [False, True], ids=["plain", "after-title"])
+def test_comma_in_column_name(tmp_path, sep, position, label, title):
     path = tmp_path / "readings.csv"
-    text = f"meter{sep}Power, kW{sep}status\r\nM01{sep}12{sep}ALARM\r\n"
+    header = ["meter", "status"]
+    header.insert(position, label)
+    rows = [["M01", "OK"], ["M02", "ALARM"]]
+    for row, value in zip(rows, ["12", "17"]):
+        row.insert(position, value)
+    text = "Daily readings\r\n" if title else ""
+    text += "".join(sep.join(row) + "\r\n" for row in [header, *rows])
     path.write_bytes(text.encode("utf-8-sig"))
-    frame = prepare_source(None, base_path=path)
-    assert frame.to_dict("list") == {"meter": ["M01"], "Power, kW": [12], "status": ["ALARM"]}
+    options = dict(infer=False, header_start=1) if title else {}
+    frame = prepare_source(None, base_path=path, **options)
+    assert list(frame) == header
+    assert frame.to_dict("list") == {"meter": ["M01", "M02"], label: [12, 17], "status": ["OK", "ALARM"]}
+    for selector in ([position], [label], lambda name: name == label):
+        assert prepare_source(selector, base_path=path, **options).equals(frame[[label]])
+    if not title:
+        assert sniff_delimiter(path, [",", sep]) == sep
+        for selection in ({}, {"columns": [position]}, {"columns_by_name": [label]}):
+            assert scan(path, "17", exact=True, **selection) == 3
 
 
 def test_multiline_title_preserves_comma_when_all_records_are_short():
@@ -115,13 +132,307 @@ def test_multiline_title_preserves_comma_when_all_records_are_short():
     assert frame["site;region"].tolist() == ["Paris;FR;1", "Rome;IT;2"]
 
 
-def test_short_comma_record_followed_by_two_fields(tmp_path):
+@pytest.mark.parametrize("short_rows", [0, 1, 10, 11, 9000])
+@pytest.mark.parametrize("header", ["site;region,status;code", "meter;Power, kW;status", "Power,kW;meter;status"])
+def test_short_comma_records_before_first_full_record(tmp_path, short_rows, header):
     path = tmp_path / "readings.csv"
-    path.write_text("site;region,status;code\nParis;FR;1\nRome;IT,OK;2\n", encoding="utf-8")
+    names = header.split(",")
+    path.write_text(header + "\n" + "Paris;FR;1\n" * short_rows + "Rome;IT,OK;2\n", encoding="utf-8")
     frame = prepare_source(None, base_path=path)
-    assert frame.fillna("").to_dict("list") == {
-        "site;region": ["Paris;FR;1", "Rome;IT"], "status;code": ["", "OK;2"],
-    }
+    assert list(frame) == names
+    assert frame[names[0]].tolist() == ["Paris;FR;1"] * short_rows + ["Rome;IT"]
+    assert frame[names[1]].iloc[:-1].isna().all()
+    assert frame[names[1]].iloc[-1] == "OK;2"
+    assert prepare_source([names[1]], base_path=path).equals(frame[[names[1]]])
+    assert sniff_delimiter(path, [",", ";"]) == ","
+    assert scan(path, "OK;2", columns_by_name=[names[1]], exact=True) == short_rows + 2
+
+
+def test_identical_all_short_comma_and_semicolon_files_have_one_default(tmp_path):
+    import csv
+    from io import StringIO
+
+    comma_rows = [["site;region", "status;code"], ["Paris;FR;1"], ["Rome;IT;2"]]
+    semi_rows = [["site", "region,status", "code"], ["Paris", "FR", "1"], ["Rome", "IT", "2"]]
+    buffers = []
+    for sep, rows in [(",", comma_rows), (";", semi_rows)]:
+        buffer = StringIO(newline="")
+        csv.writer(buffer, delimiter=sep).writerows(rows)
+        buffers.append(buffer.getvalue())
+    assert buffers[0] == buffers[1]
+    path = tmp_path / "report.csv"
+    path.write_bytes(buffers[0].encode())
+    frame = prepare_source(None, base_path=path)
+    assert list(frame) == semi_rows[0]
+    assert frame["region,status"].tolist() == ["FR", "IT"]
+    for selector in ([1], [frame.columns[1]], lambda name: name == frame.columns[1]):
+        assert prepare_source(selector, base_path=path).equals(frame.iloc[:, [1]])
+    assert prepare_source([1], base_path=path, legacy_drop=True).equals(frame.iloc[:-1, [1]])
+    assert sniff_delimiter(path, [";", ","]) == ";"
+    assert scan(path, "Paris", columns=[0], exact=True) == 2
+    assert scan(path, "Paris", columns_by_name=["site"], exact=True) == 2
+    legacy = prepare_source([1], base_path=path, sep=",")
+    assert list(legacy) == ["status;code"]
+    assert legacy.iloc[:, 0].isna().all()
+    for sep, expected in [(",", comma_rows), (";", semi_rows)]:
+        assert list(prepare_source(None, base_path=path, sep=sep)) == expected[0]
+        assert scan(path, expected[1][0], delimiter=sep, columns=[0], exact=True) == 2
+        assert sniff_delimiter(path, [sep]) == sep
+
+
+@pytest.mark.parametrize("sep", [";", "\t", "|", "^", "~", ":"])
+@pytest.mark.parametrize("short_rows", [0, 11, 9000])
+@pytest.mark.parametrize("quoted", [False, True])
+def test_legacy_comma_fields_survive_positional_import_and_scanning(tmp_path, sep, short_rows, quoted):
+    import csv
+    from ExcelCSVParseHelper import set_source
+
+    path = tmp_path / "report.csv"
+    header = [f"site{sep}station", f"reading{sep}unit{sep}flag"]
+    last = f"17{sep}kW{sep}ALARM"
+    site = ("South, Annex" if quoted else "South") + sep + "S02"
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(header)
+        if short_rows:
+            writer.writerows([[f"North{sep}N01{sep}OK{sep}x"]] * short_rows)
+        else:
+            writer.writerow([f"East{sep}E01", f"12{sep}kW{sep}OK"])
+        writer.writerow([site, last])
+    last_row = max(1, short_rows) + 2
+    expected = prepare_source(None, base_path=path, sep=",")
+    assert list(expected) == header
+    assert prepare_source(None, base_path=path).equals(expected)
+    # The unchanged v1.2.3 positional call must return the actual reading.
+    selected = prepare_source([1], "", None, str(path))
+    assert selected.equals(expected.iloc[:, [1]])
+    assert selected.iloc[-1, 0] == last
+    assert sniff_delimiter(path, (sep, ",")) == ","
+    for selection in ({}, {"columns": [1]}, {"columns_by_name": [header[1]]}):
+        assert scan(path, last, exact=True, **selection) == last_row
+    cells = set_source([1], "report.xlsx", "B", False, header[1], base_path=path)["column_insert"]
+    assert cells[f"B{last_row}"] == last
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_projection_and_legacy_slicing_work_after_dialect_detection(tmp_path, legacy):
+    path = tmp_path / "source.csv"
+    path.write_text("Daily report\nmeter;Power,kW;status\nM01;012;OK\nM02;017;ALARM\n", encoding="utf-8")
+    options = dict(base_path=path, infer=False, header_start=1, legacy_drop=legacy, dtype=str)
+    for selection in (None, [1], ["Power,kW"], lambda name: name.endswith("kW")):
+        actual = prepare_source(selection, range_of_interest_end=2, **options)
+        expected = prepare_source(selection, sep=";", range_of_interest_end=2, **options)
+        assert actual.equals(expected)
+        assert actual["Power,kW"].tolist() == ["012", "017"]
+    # Preserve the old sequential-pop indices and the meaning of the default -1.
+    shifted = prepare_source([0, 1], **options)
+    assert list(shifted) == (["meter", "status"] if legacy else ["meter", "Power,kW"])
+    assert len(shifted) == (1 if legacy else 2)
+    if legacy:
+        assert prepare_source(["0", "1"], **options).equals(shifted)
+        assert list(prepare_source({0: 1, 1: 0}, **options)) == ["Power,kW", "meter"]
+    dropped = prepare_source(None, columns_to_drop=["meter", "status"], white_list=False, **options)
+    assert dropped.to_dict("list") == {"Power,kW": ["012", "017"]}
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_headerless_positional_reader_keeps_first_record(tmp_path, legacy):
+    path = tmp_path / "source.csv"
+    path.write_text("M01;12;OK\nM02;17;ALARM\n", encoding="utf-8")
+    frame = prepare_source([1], "", None, str(path), None, None, True, False, None, 0, 2, legacy)
+    assert frame.to_dict("list") == {1: [12, 17]}
+
+
+@pytest.mark.parametrize("quoted", [False, True])
+def test_default_and_restricted_scan_respect_explicit_format(tmp_path, quoted):
+    path = tmp_path / "report.csv"
+    header = 'meter;"Energy,kWh";status' if quoted else "meter;Energy,kWh;status"
+    path.write_text(header + "\nM01;12;OK\n", encoding="utf-8")
+    assert sniff_delimiter(path, (";", ",", "~")) == ";"
+    assert scan(path, "12", columns=[1], exact=True) == 2
+    assert scan(path, "12", columns=[1], exact=True, sniff_candidates=(";",)) == 2
+    assert scan(path, "12", columns=[1], exact=True, delimiter=";") == 2
+    assert scan(path, "12", columns=[1], exact=True, sniff=False) == -1
+
+
+def test_unquoted_decimal_commas_can_fit_two_complete_tables(tmp_path):
+    path = tmp_path / "report.csv"
+    path.write_text("meter;Power,kW;status\nM01;12,5;OK\nM02;17,2;ALARM\n", encoding="utf-8")
+    frame = prepare_source(None, base_path=path, sep=",")
+    assert prepare_source(None, base_path=path).equals(frame)
+    assert prepare_source([1], base_path=path).equals(frame.iloc[:, [1]])
+    assert sniff_delimiter(path, [",", ";"]) == ","
+    assert scan(path, "2;ALARM", columns=[1], exact=True) == 3
+    semi = prepare_source([1], base_path=path, sep=";")
+    assert semi["Power,kW"].tolist() == ["12,5", "17,2"]
+    assert scan(path, "17,2", columns=[1], exact=True, delimiter=";") == 3
+
+
+@pytest.mark.parametrize("label", ['power:net,kW', 'power,\nnet kW'])
+def test_incidental_punctuation_and_multiline_header(tmp_path, label):
+    import csv
+
+    path = tmp_path / "report.csv"
+    with path.open("w", encoding="utf-8-sig", newline="") as stream:
+        csv.writer(stream, delimiter=";").writerows([[label, "meter", "status"], [15, "M01", "OK"]])
+    assert prepare_source(None, base_path=path).to_dict("list") == {label: [15], "meter": ["M01"], "status": ["OK"]}
+    assert sniff_delimiter(path, [":", ";", ","]) == ";"
+    assert scan(path, "15", columns_by_name=[label], exact=True) == 2
+
+
+@pytest.mark.parametrize("late_row, expected_sep", [
+    ('M02;3;"note, with ""quotes""\nand a newline"\r\n', ";"),
+    ('"M02;line one\r\nline two","OK;with ""quotes"""\r\n', ","),
+])
+@pytest.mark.parametrize("short_rows", [10, 8000])
+def test_late_quoted_record_on_forward_only_stream(late_row, expected_sep, short_rows):
+    from io import StringIO, UnsupportedOperation
+    from pandas.testing import assert_frame_equal
+
+    class ForwardOnly(StringIO):
+        def seek(self, *args):
+            raise UnsupportedOperation("seek")
+
+    text = "Title\r\nid;Energy, MWh;note\r\n" + "M01;2;ok\r\n" * short_rows + late_row
+    source = ForwardOnly(text)
+    options = dict(infer=False, header_start=1)
+    actual = prepare_source(None, base_path=source, **options)
+    expected = prepare_source(None, base_path=StringIO(text), sep=expected_sep, **options)
+    assert_frame_equal(actual, expected)
+    assert not source.closed
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("multiple", [False, True])
+def test_header_row_sequence_works_through_workbook_mapping(tmp_path, legacy, multiple):
+    from ExcelCSVParseHelper import set_source
+
+    path = tmp_path / "readings.csv"
+    lines = ["Daily report"]
+    if multiple:
+        lines.extend(["location;measurement;state", "unused row"])
+    lines.extend(["meter;Power,kW;status", "M01;12;OK", "M02;17;ALARM"])
+    path.write_text("\n".join(lines), encoding="utf-8-sig")
+    levels = [1, 3] if multiple else [1]
+    label = ("measurement", "Power,kW") if multiple else "Power,kW"
+    options = dict(base_path=path, infer=False, header_start=levels, legacy_drop=legacy,
+                   range_of_interest_end=None)
+    frame = prepare_source(None, **options)
+    assert frame[label].tolist() == [12, 17]
+    result = set_source(None, "report.xlsx", "A", column_target=label, start_int=0, **options)
+    assert result["column_insert"] == {"A1": 12, "A2": 17}
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("sep", [None, ","])
+@pytest.mark.parametrize("late", [False, True])
+def test_comma_multiindex_keeps_short_rows_and_the_last_record(tmp_path, legacy, sep, late):
+    path = tmp_path / "regions.csv"
+    text = "Daily report\nsite,status\n\nsite;region,status;code\n" + "Paris;FR;1\n" * 13
+    if late:
+        text += "Rome;IT,OK;2\n"
+    path.write_text(text, encoding="utf-8")
+    frame = prepare_source(None, base_path=path, sep=sep, infer=False, header_start=[1, 2],
+                           legacy_drop=legacy, range_of_interest_end=None)
+    assert list(frame) == [("site", "site;region"), ("status", "status;code")]
+    assert len(frame) == 13 + int(late)
+    assert frame.iloc[:13, 1].isna().all()
+    if late:
+        assert frame.iat[-1, 1] == "OK;2"
+
+
+def test_separator_in_report_title_does_not_override_late_comma_record(tmp_path):
+    path = tmp_path / "report.csv"
+    path.write_text("Daily;technical notes\nsite;region,status;code\n" + "Paris;FR;1\n" * 9000
+                    + "Rome;IT,OK;2\n", encoding="utf-8")
+    selected = prepare_source([1], base_path=path, infer=False, header_start=1)
+    assert list(selected) == ["status;code"]
+    assert len(selected) == 9001
+    assert selected.iloc[:-1, 0].isna().all()
+    assert selected.iat[-1, 0] == "OK;2"
+
+
+@pytest.mark.parametrize("seekable", [False, True])
+def test_sniff_accepts_short_reads_before_eof(seekable):
+    from io import StringIO, UnsupportedOperation
+
+    class ShortReads(StringIO):
+        def read(self, size=-1):
+            return super().read(min(64, size) if size >= 0 else size)
+
+        def seek(self, *args):
+            if not seekable:
+                raise UnsupportedOperation("seek")
+            return super().seek(*args)
+
+    data = ShortReads("notes\nsite;region,status;code\n" + "Paris;FR;1\n" * 13 + "Rome;IT,OK;2\n")
+    data.readline()
+    position = data.tell()
+    assert sniff_delimiter(data, [";", ","]) == ","
+    if seekable:
+        assert data.tell() == position
+
+
+def test_late_quoted_row_outweighs_two_initially_full_tables(tmp_path):
+    path = tmp_path / "readings.csv.gz"
+    with gzip.open(path, "wt", encoding="utf-8-sig", newline="") as stream:
+        stream.write("meter;Power,kW;status\r\n" + "M01;12,5;OK\r\n" * 9000
+                     + 'M02;17;"ALARM, high"\r\n')
+    expected = prepare_source(None, base_path=path, sep=";")
+    assert len(expected) == 9001
+    assert prepare_source(None, base_path=path).equals(expected)
+    assert sniff_delimiter(path, [",", ";"]) == ";"
+    assert scan(path, "ALARM, high", exact=True, columns=[2]) == 9002
+
+
+def test_standard_scan_and_import_share_header_fallback(tmp_path):
+    path = tmp_path / "regions.csv"
+    path.write_text("a;b|c\n1;2|3\n4\n5;6|7\n", encoding="utf-8")
+    assert list(prepare_source(None, base_path=path)) == ["a", "b|c"]
+    assert sniff_delimiter(path, [",", ";", "\t", "|", "^", "~", ":"]) == ";"
+    assert scan(path, "6|7", columns=[1], exact=True) == 4
+
+
+def test_extended_sniff_restores_position_and_respects_candidates(tmp_path):
+    path = tmp_path / "readings.csv.gz"
+    with gzip.open(path, "wt", encoding="utf-8-sig", newline="") as stream:
+        stream.write("Notes\r\nmeter;Energy, MWh;unit\r\n" + "Paris;FR;1\r\n" * 8000 + "Rome;IT,OK;2\r\n")
+    with gzip.open(path, "rt", encoding="utf-8-sig", newline="") as stream:
+        stream.readline()
+        start = stream.tell()
+        assert sniff_delimiter(stream, iter([";", ","])) == ","
+        assert stream.tell() == start
+        assert sniff_delimiter(stream, [";"]) == ";"
+        assert stream.tell() == start
+    expected = prepare_source(None, base_path=path, sep=",", infer=False, header_start=1)
+    assert prepare_source(None, base_path=path, infer=False, header_start=1).equals(expected)
+
+
+def test_standalone_sniff_keeps_its_forward_only_read_limit():
+    from io import StringIO, UnsupportedOperation
+
+    class ForwardOnly(StringIO):
+        def seek(self, *args):
+            raise UnsupportedOperation("seek")
+
+    source = ForwardOnly("Energy, MWh;meter;status\n" + "12;M01;OK\n" * 9000)
+    assert sniff_delimiter(source, [",", ";"]) == ";"
+    assert source.tell() == 65536
+
+
+@pytest.mark.parametrize("names", [
+    ["Energy, MWh", "meter"],
+    ["site", " meter", " Energy, MWh", " status"],
+    ["meter", "Power, mean, kW", "status"],
+])
+def test_header_tie_uses_the_label_and_accepts_a_short_data_row(names):
+    from io import StringIO
+
+    text = ";".join(names) + "\nshort\n" + ";".join(str(i) for i in range(len(names))) + "\n"
+    actual = prepare_source(None, base_path=StringIO(text))
+    expected = prepare_source(None, base_path=StringIO(text), sep=";")
+    assert list(actual) == names
+    assert actual.equals(expected)
 
 
 @pytest.mark.parametrize("text", [

@@ -235,17 +235,37 @@ paths such as `pathlib.Path`, including for gzip files.
 With the default parser, omitting `sep` lets `prepare_source` infer the
 delimiter. With `infer=False, header_start=1`, it uses the second CSV record
 as the header, so a one-field report title above a TSV or semicolon-delimited
-table can be read without specifying `sep`. Short records can omit trailing fields. A header such as `A_B`
+table can be read without specifying `sep`. For a multi-row header such as
+`header_start=[1, 3]`, each selected level must have the same number of
+columns. The reader checks the data after the last selected level. Short
+records can omit trailing fields. A header such as `A_B`
 can describe two columns even in an empty table. A single column headed
 `power_meter` with identifier values such as `main_meter` keeps its name.
 The same text could describe an underscore-delimited table. Pass `sep="_"`
 for that interpretation, or specify the delimiter whenever the format is known.
 
-When a header mixes separators, detection can use the number of fields and
-the widths of sampled records to break a tie. For example, a semicolon table
-can have a single column named `city,state`. Short rows are allowed, and a
-header-only file gives less evidence. When you know the format, pass `sep` to
-`prepare_source` or `delimiter` to `tag_scanner_csv_helper_v5` to select it directly.
+Column selection happens after delimiter detection. Whole-table reads, names,
+positions, callable selectors, workbook mappings and scans use the same evidence
+when a header mixes separators. The scanner's default candidates are comma,
+semicolon, tab, pipe, caret, tilde and colon. Explicit `sep`, `delimiter` and
+`sniff_candidates` continue to take precedence.
+
+A semicolon export can put `Power,kW` or `Power, kW` in any column. When a
+comma appears only in the header, a separator that fills the alternative
+header in at least one data record wins. Detection can read to the end of a
+mixed table, so a late comma record counts even after thousands of short rows.
+When both separators split the data, quoting can establish the dialect.
+Otherwise comma takes precedence, with the existing wide-table convention
+for values containing consistently padded commas such as `Warsaw, MZ`.
+An import can replay a forward-only stream. A standalone `sniff_delimiter`
+on a forward-only handle uses at most the next 65,536 characters.
+
+For example, `meter;Power,kW;status` followed by `M01;12;ALARM` produces
+three columns. On those bytes, `prepare_source([1], ...)` returns `12` under
+`Power,kW`. A two-column comma export whose trailing field is always omitted
+can produce identical bytes. On this example, versions 1.2.3 and 1.3.5
+returned a missing value under `kW;status`. Calls that already specify
+`sep=","` or `delimiter=","` keep the comma interpretation.
 
 For a semicolon-delimited file named `input.csv` with columns `value` and
 `unit`, either call below returns a DataFrame containing only `value`.
