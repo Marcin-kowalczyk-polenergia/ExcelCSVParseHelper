@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.5](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/compare/v1.3.4...v1.3.5) (2026-12-20)
+
+
+### Bug Fixes
+
+* improve CSV delimiter detection and handle infinity text in sign splitters ([fe51bac](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/commit/fe51bac8ef3557147e9bd7cee9aa0d6cc1acf8047bcd0639942487a1611b50d3))
+
 ## [1.3.4](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/compare/v1.3.3...v1.3.4) (2026-12-18)
 
 
