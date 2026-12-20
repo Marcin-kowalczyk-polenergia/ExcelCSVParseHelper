@@ -345,6 +345,9 @@ def _source_delimiter(lines):
                              ("".join(sample), punctuation), (header, punctuation)):
         try:
             sep = csv.Sniffer().sniff(text, delimiters=candidates).delimiter
+            # Sniffer can guess a closing quote from a partial multiline record.
+            if sep in '"\r\n':
+                continue
             records = csv.reader(sample, delimiter=sep, strict=True)
             fields = next(records)
             width = len(fields)
