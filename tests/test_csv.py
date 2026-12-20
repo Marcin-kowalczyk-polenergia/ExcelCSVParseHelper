@@ -77,6 +77,112 @@ def test_comma_in_multiline_title_is_not_a_column_separator(sep):
     assert frame.to_dict("list") == {"meter": ["M01"], "status": ["ALARM"]}
 
 
+@pytest.mark.parametrize(("sep", "header", "rows", "column", "keyword"), [
+    (";", "id; city,state;contry;ppulation;eu_membership",
+     ["1;Warsaw, MZ;PL;1860000;yes", "2;Boston, MA;US;675000;no"], "eu_membership", "no"),
+    (",", "id;machine_tag,production,series,model",
+     ["1;M_01,220,A,X", "2;M_02,195,B,Y"], "model", "Y"),
+])
+@pytest.mark.parametrize("body", ["full", "short_first", "empty"])
+def test_mixed_punctuation_in_export_header(tmp_path, sep, header, rows, column, keyword, body):
+    path = tmp_path / "report.csv"
+    if body == "short_first":
+        rows = [rows[0].rsplit(sep, 1)[0], rows[1]]
+    elif body == "empty":
+        rows = []
+    path.write_text("\n".join([header, *rows]) + "\n", encoding="utf-8")
+    frame = prepare_source(None, base_path=path)
+    assert list(frame) == header.split(sep)
+    assert frame.equals(prepare_source(None, base_path=path, sep=sep))
+    assert scan(path, keyword, columns_by_name=[column], exact=True) == (3 if rows else -1)
+
+
+@pytest.mark.parametrize("text", [
+    "id; city,state;country;population;eu_member\nM01,OK\nM02,ALARM\n",
+    "id;tag;a;b;c,status\nM01;unit;a;b;c,OK\nM02;unit;a;b;c\n",
+    '"id;tag;a;b;c",status\n"M01;unit;a;b;c",OK\n',
+])
+def test_header_punctuation_cannot_outvote_comma_data_or_quoted_fields(tmp_path, text):
+    path = tmp_path / "report.csv"
+    path.write_text(text, encoding="utf-8")
+    actual = prepare_source(None, base_path=path)
+    assert actual.equals(prepare_source(None, base_path=path, sep=","))
+
+
+def test_explicit_comma_overrides_wider_semicolon_header(tmp_path):
+    path = tmp_path / "report.csv"
+    text = "id;city,state;country;population;eu_member\n1;Warsaw,PL;PL;100;yes\n"
+    path.write_text(text, encoding="utf-8")
+    frame = prepare_source(None, base_path=path, sep=",")
+    assert frame.to_dict("list") == {"id;city": ["1;Warsaw"], "state;country;population;eu_member": ["PL;PL;100;yes"]}
+    assert scan(path, "1;Warsaw", delimiter=",", columns_by_name=["id;city"], exact=True) == 2
+    assert sniff_delimiter(path, [","]) == ","
+
+
+@pytest.mark.parametrize("sep", [",", "\t", ";", "|", "^", "~", ":"])
+def test_plain_export_auto_detects_columns_and_numeric_values(sep):
+    from io import StringIO
+
+    text = (f"meter_id{sep}count{sep}price\r\n"
+            f"M01{sep}0{sep}17.25\r\nM02{sep}3{sep}-2.50\r\n")
+    frame = prepare_source(None, base_path=StringIO(text))
+    assert frame.to_dict("list") == {
+        "meter_id": ["M01", "M02"], "count": [0, 3], "price": [17.25, -2.5],
+    }
+
+
+@pytest.mark.parametrize("sep", [";", "\t", "|", "^", "~", ":"])
+@pytest.mark.parametrize("preamble", [False, True])
+def test_csv_header_contains_a_comma_in_a_field_name(sep, preamble):
+    import csv
+    from io import StringIO
+
+    rows = [["meter", "status", "Site, region"], ["M01", "OK", "Łódź, PL"],
+            ["M02", "ALARM", 'unit "V"'], ["M03", "OK", "south"]]
+    source = StringIO()
+    writer = csv.writer(source, delimiter=sep)
+    if preamble:
+        writer.writerow(["meta", "daily"])
+    writer.writerows(rows)
+    source.seek(0)
+    frame = prepare_source(None, base_path=source, infer=False, header_start=int(preamble))
+    assert list(frame) == rows[0]
+    assert frame.values.tolist() == rows[1:]
+
+
+@pytest.mark.parametrize("sep", [";", "\t", "|", "^", "~", ":"])
+@pytest.mark.parametrize("short", [True, False])
+def test_comma_csv_with_repeated_punctuation_in_a_field(sep, short):
+    from io import StringIO
+
+    last = f"Łódź{sep}PL" if short else f'Łódź{sep}PL,"ALARM, high"'
+    text = f"site{sep}region,status\nParis{sep}FR,OK\n{last}\n"
+    frame = prepare_source(None, base_path=StringIO(text))
+    assert list(frame) == [f"site{sep}region", "status"]
+    assert frame.fillna("").values.tolist() == [
+        [f"Paris{sep}FR", "OK"], [f"Łódź{sep}PL", "" if short else "ALARM, high"],
+    ]
+
+
+def test_identical_bytes_can_also_be_read_as_semicolon_with_explicit_separator():
+    from io import StringIO
+
+    text = "site;region,status\nParis;FR,OK\nŁódź;PL\n"
+    frame = prepare_source(None, base_path=StringIO(text), sep=";")
+    assert frame.to_dict("list") == {"site": ["Paris", "Łódź"], "region,status": ["FR,OK", "PL"]}
+
+
+@pytest.mark.parametrize("sep", [";", "\t", ":"])
+def test_selected_header_uses_metadata_when_two_separators_fit_the_table(sep):
+    from io import StringIO
+
+    text = (f'meta{sep}"Daily\nLondon, UK"\n'
+            f'meter{sep}status{sep}Site, region\nM01{sep}ALARM{sep}Paris, FR\n')
+    frame = prepare_source(None, base_path=StringIO(text), infer=False, header_start=1)
+    assert frame.to_dict("list") == {"meter": ["M01"], "status": ["ALARM"],
+                                      "Site, region": ["Paris, FR"]}
+
+
 @pytest.mark.parametrize("body", ["", "M01\n", "M01\tLondon, UK\n"])
 def test_multiline_title_with_ambiguous_or_missing_data(body):
     from io import StringIO

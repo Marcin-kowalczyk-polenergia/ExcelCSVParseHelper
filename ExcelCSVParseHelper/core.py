@@ -17,7 +17,7 @@ from tempfile import SpooledTemporaryFile, TemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile
 from openpyxl.writer.excel import ExcelWriter
 from openpyxl import load_workbook
-from typing import Optional, Iterable, List, Union, IO
+from typing import Optional, Iterable, List, NamedTuple, Union, IO
 
 try:
     import fcntl
@@ -328,6 +328,56 @@ class _CSVLines(TextIOBase):
         return self.lines
 
 
+class _CSVLayout(NamedTuple):
+    header: list[str]
+    widths: list[int]
+    quotes: int
+
+    @property
+    def rectangular(self):
+        return bool(self.widths) and all(n == len(self.header) for n in self.widths)
+
+
+def _sample_layout(sample, delimiter):
+    rows = csv.reader(sample, delimiter=delimiter, strict=True)
+    try:
+        header = next(rows)
+        if len(header) < 2:
+            return None
+        quotes = sum(field.count('"') for field in header)
+        widths = []
+        for row in rows:
+            if row:
+                if len(row) > len(header):
+                    return None
+                widths.append(len(row))
+                quotes += sum(field.count('"') for field in row)
+    except (csv.Error, StopIteration):
+        return None
+    return _CSVLayout(header, widths, quotes)
+
+
+def _wider_header(layouts):
+    # A list inside one field can repeat punctuation arbitrarily often.
+    # Use width only for a clear two-dialect choice with independent fields.
+    plausible = [(sep, table) for sep, table in layouts.items() if table is not None]
+    if len(plausible) != 2:
+        return None
+    (sep, wide), (other, narrow) = sorted(plausible, key=lambda item: -len(item[1].header))
+    width = len(wide.header)
+    if width < len(narrow.header) + 2 or not all(field.strip() for field in wide.header):
+        return None
+    if wide.quotes > narrow.quotes or wide.widths.count(width) * 2 < len(wide.widths):
+        return None
+    if sum(other in field for field in wide.header) > 1:
+        return None
+    # Keep the conventional comma interpretation in a tie. For a different
+    # separator, punctuation confined to one comma field is weak evidence.
+    if sep == "," or sum(sep in field for field in narrow.header) >= 2:
+        return sep
+    return None
+
+
 def _source_delimiter(lines):
     header = lines[0].lstrip("\ufeff")
     sample = [header, *lines[1:]]
@@ -339,6 +389,22 @@ def _source_delimiter(lines):
         return ","
 
     common = ",;\t|^~"
+    candidates = [sep for sep in common + ":" if sep in header]
+    if len(candidates) > 1:
+        layouts = {sep: _sample_layout(sample, sep) for sep in candidates}
+        wider = _wider_header(layouts)
+        if wider is not None:
+            return wider
+        complete = [sep for sep, layout in layouts.items() if layout and layout.rectangular]
+        comma = layouts.get(",")
+        # A missing trailing field is valid in a comma export. Repeated
+        # punctuation alone cannot distinguish that file from a rectangular
+        # table. Quoting can independently corroborate the other dialect.
+        if comma and comma.widths and all(layouts[sep].quotes >= comma.quotes for sep in complete):
+            return ","
+        if len(complete) == 1:
+            return complete[0]
+
     fallback = None
     punctuation = string.punctuation + " \t"
     for text, candidates in ((header, common), (header, None),
@@ -402,19 +468,22 @@ def _replay_probe(cache, stream):
 def _later_header_delimiter(cache, stream, index):
     # A quoted preamble can span physical lines. Count CSV records using each
     # prospective dialect, then check it against the selected header.
-    candidates = list(",;\t|^~")
+    candidates = list(",;\t|^~:")
     fallback = ","
     best_evidence = None
     for candidate in candidates:
         lines = _replay_probe(cache, stream)
         records = csv.reader(lines, delimiter=candidate)
         multiline = False
+        structured_preamble = False
         literal_quote = False
         remaining = index
         try:
             while remaining:
                 start = records.line_num
                 record = next(records)
+                if len(record) > 1:
+                    structured_preamble = True
                 if not literal_quote:
                     literal_quote = any('"' in field for field in record)
                 if records.line_num > start + 1:
@@ -422,7 +491,13 @@ def _later_header_delimiter(cache, stream, index):
                 if len(record) > 1 or (record and record[0].strip()):
                     remaining -= 1
             sample = _source_sample(lines)
+            # When the table alone fits two dialects, the metadata can
+            # corroborate one of them. Check the same separator in both.
             delimiter = _sample_delimiter(sample)
+            if structured_preamble and not literal_quote:
+                layout = _sample_layout(sample, candidate)
+                if layout and layout.widths and (layout.rectangular or candidate == delimiter):
+                    return candidate
             if candidate == ",":
                 fallback = delimiter
                 # A nonstandard separator can put our initial probe inside
@@ -438,7 +513,7 @@ def _later_header_delimiter(cache, stream, index):
                     # see its punctuation as a header. Prefer a complete
                     # multiline preamble, then a matching data-row width.
                     confirmed = any(len(row) == width for row in rows)
-                    if confirmed and (multiline or not literal_quote):
+                    if confirmed and (multiline or (structured_preamble and not literal_quote)):
                         return delimiter
                     evidence = (multiline, confirmed)
                     if best_evidence is None or evidence > best_evidence:
@@ -881,6 +956,19 @@ def sniff_delimiter(
                 pass
         try:
             candidates = "".join(sniff_candidates)
+            # Trim a partial final line from the bounded prefix before using
+            # row widths. Sniffer retains its original sample and candidates.
+            prefix = sample
+            if len(sample) == 64 * 1024:
+                prefix = sample[:max(sample.rfind("\n"), sample.rfind("\r")) + 1]
+            lines = _source_sample(StringIO(prefix, newline=""))
+            if lines and all(sep in ",;\t|^~:" for sep in candidates):
+                options = [sep for sep in dict.fromkeys(candidates) if sep in lines[0]]
+                if len(options) > 1:
+                    layouts = {sep: _sample_layout(lines, sep) for sep in options}
+                    wider = _wider_header(layouts)
+                    if wider is not None:
+                        return wider
             return csv.Sniffer().sniff(sample, delimiters=candidates).delimiter
         except csv.Error:
             # A short record can defeat Sniffer's frequency test. Only use

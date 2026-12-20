@@ -241,6 +241,12 @@ can describe two columns even in an empty table. A single column headed
 The same text could describe an underscore-delimited table. Pass `sep="_"`
 for that interpretation, or specify the delimiter whenever the format is known.
 
+When a header mixes separators, detection can use the number of fields and
+the widths of sampled records to break a tie. For example, a semicolon table
+can have a single column named `city,state`. Short rows are allowed, and a
+header-only file gives less evidence. When you know the format, pass `sep` to
+`prepare_source` or `delimiter` to `tag_scanner_csv_helper_v5` to select it directly.
+
 For a semicolon-delimited file named `input.csv` with columns `value` and
 `unit`, either call below returns a DataFrame containing only `value`.
 
