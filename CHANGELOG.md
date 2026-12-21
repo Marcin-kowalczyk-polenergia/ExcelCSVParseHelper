@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.6](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/compare/v1.3.5...v1.3.6) (2026-12-21)
+
+
+### Bug Fixes
+
+* preserve CSV columns when only the header contains a comma ([6b1e2b2](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/commit/6b1e2b24641362439601136cce77887ace591cb6663fafdd120f96760927429a))
+
 ## [1.3.5](https://github.com/Marcin-kowalczyk-polenergia/ExcelCSVParseHelper/compare/v1.3.4...v1.3.5) (2026-12-20)
 
 
