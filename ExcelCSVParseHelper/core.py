@@ -1,6 +1,7 @@
 import pandas
 import os
 import stat
+import sys
 import datetime
 from decimal import Decimal
 from numbers import Integral, Rational, Real
@@ -13,7 +14,7 @@ import warnings
 import platform
 import subprocess
 from collections import Counter
-from io import BufferedRandom, BytesIO, FileIO, StringIO, TextIOBase
+from io import BufferedRandom, BufferedReader, BytesIO, FileIO, StringIO, TextIOBase
 from itertools import chain, dropwhile, islice
 from tempfile import SpooledTemporaryFile, TemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -538,12 +539,30 @@ def _replay_probe(cache, stream):
         yield line
 
 
+def _compressed_source(buffer):
+    if isinstance(buffer, gzip.GzipFile):
+        return buffer.fileobj
+    # BZ2File and LZMAFile retain their input in _fp. Their codecs are
+    # optional on some Python builds and are already loaded when in use.
+    for module, name in (("bz2", "BZ2File"), ("lzma", "LZMAFile")):
+        reader = getattr(sys.modules.get(module), name, None)
+        if reader is not None and isinstance(buffer, reader):
+            return buffer._fp
+    return None
+
+
 def _rewinder(stream):
     """Return a way to restart at the caller's position, if seeking works."""
     try:
+        buffer = getattr(stream, "buffer", stream)
+        while isinstance(buffer, (BufferedReader, BufferedRandom)):
+            buffer = buffer.raw
+        # A decoder can accept an initial seek even when its source is a pipe.
+        source = _compressed_source(buffer)
+        if source is not None and _rewinder(source) is None:
+            return None
         # A Windows pipe can accept seek(0) without replaying any bytes.
         if _IS_WINDOWS:
-            buffer = getattr(stream, "buffer", stream)
             raw = getattr(buffer, "raw", buffer)
             if isinstance(raw, FileIO) and stat.S_ISFIFO(os.fstat(raw.fileno()).st_mode):
                 return None

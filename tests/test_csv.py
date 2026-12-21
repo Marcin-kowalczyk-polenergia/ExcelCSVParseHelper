@@ -367,6 +367,67 @@ def test_prepare_source_replays_os_pipe():
     assert selected.iat[1, 0] == "OK;2"
 
 
+@pytest.mark.parametrize("codec", ["plain", "gzip", "bz2", "lzma"])
+@pytest.mark.parametrize("short_rows", [1, 9000])
+def test_subprocess_stdout_pipe(tmp_path, codec, short_rows):
+    from contextlib import contextmanager
+    import subprocess
+    import sys
+
+    compression = None if codec == "plain" else pytest.importorskip(codec)
+    text = "site;region,status;code\n" + "Paris;FR;1\n" * short_rows + "Rome;IT,OK;2\n"
+    data = text.encode("ascii")
+    payload = tmp_path / "producer-input"
+    payload.write_bytes(compression.compress(data) if compression else data)
+    command = [sys.executable, "-c",
+               "import pathlib, sys; sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())",
+               str(payload)]
+
+    @contextmanager
+    def fresh_stdout():
+        with subprocess.Popen(command, stdout=subprocess.PIPE, text=compression is None) as child:
+            if compression is None:
+                yield child.stdout
+            else:
+                with compression.open(child.stdout, "rt", encoding="ascii") as stream:
+                    yield stream
+        assert child.returncode == 0
+
+    with fresh_stdout() as stream:
+        selected = prepare_source([1], base_path=stream)
+        assert not stream.closed
+    assert list(selected) == ["status;code"]
+    assert len(selected) == short_rows + 1
+    assert selected.iloc[:-1, 0].isna().all()
+    assert selected.iat[-1, 0] == "OK;2"
+
+    with fresh_stdout() as stream:
+        assert sniff_delimiter(stream, [",", ";"]) == ("," if short_rows == 1 else ";")
+        assert stream.read() == text[65536:]
+
+
+@pytest.mark.parametrize("codec", ["gzip", "bz2", "lzma"])
+def test_seekable_compressed_stream_restores_offset(codec):
+    from io import BytesIO
+
+    class MemoryFile(BytesIO):
+        def fileno(self):
+            pytest.fail("A memory stream does not need a file descriptor")
+
+    compression = pytest.importorskip(codec)
+    text = "Notes\nsite;region,status;code\n" + "Paris;FR;1\n" * 9000 + "Rome;IT,OK;2\n"
+    with compression.open(MemoryFile(compression.compress(text.encode("ascii"))), "rt",
+                          encoding="ascii") as stream:
+        assert stream.readline() == "Notes\n"
+        start = stream.tell()
+        assert sniff_delimiter(stream, [",", ";"]) == ","
+        assert stream.tell() == start
+        selected = prepare_source([1], base_path=stream)
+        assert len(selected) == 9001
+        assert selected.iloc[:-1, 0].isna().all()
+        assert selected.iat[-1, 0] == "OK;2"
+
+
 @pytest.mark.parametrize("seekable", [False, True])
 def test_sniff_accepts_short_reads_before_eof(seekable):
     from io import StringIO, UnsupportedOperation
