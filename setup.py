@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="ExcelCSVParseHelper",
-    version="1.3.5",
+    version="1.3.6",
     author="Marcin Kowalczyk",
     license="MIT",
     project_urls={
