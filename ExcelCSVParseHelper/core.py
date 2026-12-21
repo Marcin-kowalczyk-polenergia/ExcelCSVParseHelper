@@ -1,5 +1,7 @@
 import pandas
 import os
+import stat
+import sys
 import datetime
 from decimal import Decimal
 from numbers import Integral, Rational, Real
@@ -11,8 +13,9 @@ import logging
 import warnings
 import platform
 import subprocess
-from io import BufferedRandom, BytesIO, FileIO, StringIO, TextIOBase
-from itertools import chain
+from collections import Counter
+from io import BufferedRandom, BufferedReader, BytesIO, FileIO, StringIO, TextIOBase
+from itertools import chain, dropwhile, islice
 from tempfile import SpooledTemporaryFile, TemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile
 from openpyxl.writer.excel import ExcelWriter
@@ -316,6 +319,7 @@ def close_excel_file_if_open(file_path):
 
 # Decode a UTF-8 BOM before CSV parsing so a quoted first field starts with its quote.
 _CSV_ENCODING = "utf-8-sig"
+_CSV_SEPARATORS = (",", ";", "\t", "|", "^", "~", ":")
 
 
 class _CSVLines(TextIOBase):
@@ -330,12 +334,17 @@ class _CSVLines(TextIOBase):
 
 class _CSVLayout(NamedTuple):
     header: list[str]
-    widths: list[int]
+    widths: Counter[int]
     quotes: int
+    padded_splits: int
 
     @property
     def rectangular(self):
-        return bool(self.widths) and all(n == len(self.header) for n in self.widths)
+        return self.widths.keys() == {len(self.header)}
+
+    @property
+    def has_single_and_split_rows(self):
+        return 1 in self.widths and len(self.widths) > 1
 
 
 def _sample_layout(sample, delimiter):
@@ -345,29 +354,31 @@ def _sample_layout(sample, delimiter):
         if len(header) < 2:
             return None
         quotes = sum(field.count('"') for field in header)
-        widths = []
+        widths = Counter()
+        padded_splits = 0
         for row in rows:
             if row:
                 if len(row) > len(header):
                     return None
-                widths.append(len(row))
+                widths[len(row)] += 1
+                if delimiter == "," and len(row) > 1 and all(field.startswith(" ") for field in row[1:]):
+                    padded_splits += 1
                 quotes += sum(field.count('"') for field in row)
     except (csv.Error, StopIteration):
         return None
-    return _CSVLayout(header, widths, quotes)
+    return _CSVLayout(header, widths, quotes, padded_splits)
 
 
 def _wider_header(layouts):
     # A list inside one field can repeat punctuation arbitrarily often.
     # Use width only for a clear two-dialect choice with independent fields.
-    plausible = [(sep, table) for sep, table in layouts.items() if table is not None]
-    if len(plausible) != 2:
+    if len(layouts) != 2:
         return None
-    (sep, wide), (other, narrow) = sorted(plausible, key=lambda item: -len(item[1].header))
+    (sep, wide), (other, narrow) = sorted(layouts.items(), key=lambda item: -len(item[1].header))
     width = len(wide.header)
     if width < len(narrow.header) + 2 or not all(field.strip() for field in wide.header):
         return None
-    if wide.quotes > narrow.quotes or wide.widths.count(width) * 2 < len(wide.widths):
+    if wide.quotes > narrow.quotes or wide.widths[width] * 2 < wide.widths.total():
         return None
     if sum(other in field for field in wide.header) > 1:
         return None
@@ -378,7 +389,79 @@ def _wider_header(layouts):
     return None
 
 
-def _source_delimiter(lines):
+def _mixed_header_delimiter(sample, candidates, replay=None):
+    """Decide the table dialect before applying a column selection."""
+    def from_header():
+        lines = dropwhile(lambda line: not line.strip(), replay())
+        return chain(sample[:1], islice(lines, 1, None))
+
+    separators = [sep for sep in candidates if sep in sample[0]]
+    if '"' in sample[0]:
+        # A quoted header can continue onto a line containing its separator.
+        separators = []
+        for sep in candidates:
+            try:
+                lines = from_header() if replay else sample
+                fields = next(csv.reader(lines, delimiter=sep, strict=True))
+            except csv.Error:
+                continue
+            if len(fields) > 1:
+                separators.append(sep)
+    if not separators:
+        return None
+    if len(separators) == 1:
+        sep = separators[0]
+        if '"' in sample[0]:
+            return sep
+        layout = _sample_layout(sample, sep)
+        if layout and (sep in _CSV_SEPARATORS or len(candidates) == 1 or len(layout.header) in layout.widths):
+            return sep
+        return None
+
+    # Competing separators may be distinguished by the very last record.
+    # Reopen the table for each candidate and retain only width counts.
+    plausible = {}
+    for sep in separators:
+        layout = _sample_layout(from_header() if replay else sample, sep)
+        if layout is not None:
+            plausible[sep] = layout
+    if len(plausible) > 2:
+        # Incidental punctuation in the header (e.g. a colon in a name)
+        # cannot corroborate a dialect without a matching data record.
+        plausible = {sep: table for sep, table in plausible.items()
+                     if sep == "," or not table.widths or len(table.header) in table.widths}
+    if len(plausible) == 1:
+        return next(iter(plausible))
+    wider = _wider_header(plausible)
+    if "," not in plausible or len(plausible) != 2:
+        return wider
+
+    comma = plausible.pop(",")
+    other, table = next(iter(plausible.items()))
+    if table.quotes != comma.quotes:
+        # Correct field quoting consumes quote marks that the rival dialect
+        # can leave as literal text.
+        return other if table.quotes < comma.quotes else ","
+    split_rows = comma.widths.total() - comma.widths[1]
+    if table.widths and len(table.header) not in table.widths:
+        return ","
+    if comma.has_single_and_split_rows:
+        # Both short and split comma records occurred, possibly far apart.
+        return ","
+
+    if not table.widths:
+        return wider or ","
+    if not split_rows:
+        # Only the alternative actually separates data fields.
+        return other
+    # Keep the published wide-table convention for text such as "Warsaw, MZ".
+    # Otherwise preserve complete comma fields with embedded punctuation.
+    if wider == other and comma.padded_splits == split_rows:
+        return other
+    return ","
+
+
+def _source_delimiter(lines, *, replay=None):
     header = lines[0].lstrip("\ufeff")
     sample = [header, *lines[1:]]
     # A sequence of snake_case identifiers is ambiguous. Preserve the names;
@@ -388,23 +471,11 @@ def _source_delimiter(lines):
             and all(line.strip().isidentifier() for line in lines[1:] if line.strip())):
         return ","
 
-    common = ",;\t|^~"
-    candidates = [sep for sep in common + ":" if sep in header]
-    if len(candidates) > 1:
-        layouts = {sep: _sample_layout(sample, sep) for sep in candidates}
-        wider = _wider_header(layouts)
-        if wider is not None:
-            return wider
-        complete = [sep for sep, layout in layouts.items() if layout and layout.rectangular]
-        comma = layouts.get(",")
-        # A missing trailing field is valid in a comma export. Repeated
-        # punctuation alone cannot distinguish that file from a rectangular
-        # table. Quoting can independently corroborate the other dialect.
-        if comma and comma.widths and all(layouts[sep].quotes >= comma.quotes for sep in complete):
-            return ","
-        if len(complete) == 1:
-            return complete[0]
+    delimiter = _mixed_header_delimiter(sample, _CSV_SEPARATORS, replay)
+    if delimiter is not None:
+        return delimiter
 
+    common = ",;\t|^~"
     fallback = None
     punctuation = string.punctuation + " \t"
     for text, candidates in ((header, common), (header, None),
@@ -435,25 +506,28 @@ def _source_delimiter(lines):
 
 
 def _source_sample(stream):
+    """Return a prefix and whether a probe limit was reached before EOF."""
     header = next((line for line in stream if line.rstrip("\r\n")), "")
+    if not header:
+        return [], False
     prefix = [header]
     size = len(header)
     while len(prefix) < 12 and size < 65536:
         line = next(stream, "")
         if not line:
-            break
+            return prefix, False
         prefix.append(line)
         size += len(line)
-    return prefix if header else []
+    return prefix, True
 
 
-def _sample_delimiter(prefix):
+def _sample_delimiter(prefix, *, replay=None):
     # A tab-only (or space-only) first record can contain unnamed fields.
     # Let pandas see it. Use the first populated record to sniff the dialect.
     sample_start = next((i for i, line in enumerate(prefix) if line.strip()), None)
     if sample_start is None:
         return "\t" if prefix and "\t" in prefix[0] else " "
-    return _source_delimiter(prefix[sample_start:])
+    return _source_delimiter(prefix[sample_start:], replay=replay)
 
 
 def _replay_probe(cache, stream):
@@ -465,39 +539,91 @@ def _replay_probe(cache, stream):
         yield line
 
 
-def _later_header_delimiter(cache, stream, index):
+def _compressed_source(buffer):
+    if isinstance(buffer, gzip.GzipFile):
+        return buffer.fileobj
+    # BZ2File and LZMAFile retain their input in _fp. Their codecs are
+    # optional on some Python builds and are already loaded when in use.
+    for module, name in (("bz2", "BZ2File"), ("lzma", "LZMAFile")):
+        reader = getattr(sys.modules.get(module), name, None)
+        if reader is not None and isinstance(buffer, reader):
+            return buffer._fp
+    return None
+
+
+def _rewinder(stream):
+    """Return a way to restart at the caller's position, if seeking works."""
+    try:
+        buffer = getattr(stream, "buffer", stream)
+        while isinstance(buffer, (BufferedReader, BufferedRandom)):
+            buffer = buffer.raw
+        # A decoder can accept an initial seek even when its source is a pipe.
+        source = _compressed_source(buffer)
+        if source is not None and _rewinder(source) is None:
+            return None
+        # A Windows pipe can accept seek(0) without replaying any bytes.
+        if _IS_WINDOWS:
+            raw = getattr(buffer, "raw", buffer)
+            if isinstance(raw, FileIO) and stat.S_ISFIFO(os.fstat(raw.fileno()).st_mode):
+                return None
+        start = stream.tell()
+        stream.seek(start)
+    except Exception:
+        # Some read-only wrappers expose tell/seek but decline the operation.
+        return None
+
+    def rewind():
+        stream.seek(start)
+        return stream
+
+    return rewind
+
+
+def _later_header_delimiter(replay, index, earlier_levels):
     # A quoted preamble can span physical lines. Count CSV records using each
     # prospective dialect, then check it against the selected header.
-    candidates = list(",;\t|^~:")
+    candidates = list(_CSV_SEPARATORS)
     fallback = ","
     best_evidence = None
+    table_delimiters = {}
+    compatible = []
+    first_level = min(earlier_levels, default=index)
     for candidate in candidates:
-        lines = _replay_probe(cache, stream)
+        lines = replay()
         records = csv.reader(lines, delimiter=candidate)
         multiline = False
         structured_preamble = False
         literal_quote = False
+        earlier_widths = set()
         remaining = index
         try:
             while remaining:
                 start = records.line_num
                 record = next(records)
+                if len(record) < 2 and not (record and record[0].strip()):
+                    continue
+                logical_index = index - remaining
+                remaining -= 1
+                if logical_index in earlier_levels:
+                    earlier_widths.add(len(record))
+                if logical_index >= first_level:
+                    continue
                 if len(record) > 1:
                     structured_preamble = True
                 if not literal_quote:
                     literal_quote = any('"' in field for field in record)
                 if records.line_num > start + 1:
                     multiline = True
-                if len(record) > 1 or (record and record[0].strip()):
-                    remaining -= 1
-            sample = _source_sample(lines)
+            skipped = records.line_num
+            sample, limited = _source_sample(lines)
             # When the table alone fits two dialects, the metadata can
             # corroborate one of them. Check the same separator in both.
-            delimiter = _sample_delimiter(sample)
-            if structured_preamble and not literal_quote:
-                layout = _sample_layout(sample, candidate)
-                if layout and layout.widths and (layout.rectangular or candidate == delimiter):
-                    return candidate
+            def replay_table():
+                return dropwhile(lambda line: not line.rstrip("\r\n"), islice(replay(), skipped, None))
+
+            if skipped not in table_delimiters:
+                table_delimiters[skipped] = _sample_delimiter(sample, replay=replay_table if limited else None)
+            delimiter = table_delimiters[skipped]
             if candidate == ",":
                 fallback = delimiter
                 # A nonstandard separator can put our initial probe inside
@@ -505,6 +631,26 @@ def _later_header_delimiter(cache, stream, index):
                 punctuation = set("".join(sample)) & set(string.punctuation)
                 candidates.extend(c for c in sorted(punctuation)
                                   if c != '"' and c not in candidates)
+            if delimiter not in candidates:
+                candidates.append(delimiter)
+            if earlier_levels:
+                # All selected header rows must have the same number of
+                # fields. A dialect that cannot build the MultiIndex loses.
+                headers = csv.reader(replay_table() if limited else sample, delimiter=candidate)
+                last = next(row for row in headers if len(row) > 1 or (row and row[0].strip()))
+                if len(last) < 2 or earlier_widths != {len(last)}:
+                    continue
+                compatible.append(candidate)
+            if structured_preamble and not literal_quote:
+                records_to_check = replay_table() if limited and candidate != delimiter else sample
+                layout = _sample_layout(records_to_check, candidate)
+                if layout and layout.widths and (multiline or layout.rectangular or candidate == delimiter):
+                    if candidate != delimiter:
+                        detected = _sample_layout(replay_table() if limited else sample, delimiter)
+                        if detected and (detected.quotes < layout.quotes or
+                                         (delimiter == "," and detected.has_single_and_split_rows)):
+                            continue
+                    return candidate
             if delimiter == candidate and sample:
                 rows = csv.reader(sample, delimiter=delimiter)
                 width = len(next(rows))
@@ -519,33 +665,45 @@ def _later_header_delimiter(cache, stream, index):
                     if best_evidence is None or evidence > best_evidence:
                         best_evidence = evidence
                         fallback = delimiter
-            elif delimiter not in candidates:
-                candidates.append(delimiter)
         except (csv.Error, StopIteration):
             continue
+    if compatible and fallback not in compatible:
+        return compatible[0]
     return fallback
 
 
 def _read_source_csv(source, sep, encoding, **options):
+    header = options.get("header")
+    levels = frozenset()
+    if pandas.api.types.is_list_like(header) and hasattr(header, "__len__"):
+        levels = frozenset(header)
+        if isinstance(header, (list, tuple)) and len(header) == 1:
+            options["header"] = header[0]
     if sep is not None:
+        if len(levels) > 1:
+            # The C parser can take a short first data row as the field
+            # count after a multi-row header and skip later complete rows.
+            options.setdefault("engine", "python")
         return pandas.read_csv(source, sep=sep, encoding=encoding, **options)
 
     # Use pandas' opener for the same compression, encoding and ownership rules.
     with pandas.io.common.get_handle(source, "r", encoding=encoding, compression="infer") as handles:
         stream = handles.handle
-        index = options.get("header")
-        if isinstance(index, Integral) and index > 0:
-            # Cache only the preamble and lookahead, including for pipes. Let
-            # pandas read the original records and apply its own header rules.
-            with SpooledTemporaryFile(max_size=65536, mode="w+t", encoding="utf-8",
-                                      errors="surrogatepass", newline="") as cache:
-                delimiter = _later_header_delimiter(cache, stream, index)
-                cache.seek(0)
-                return pandas.read_csv(_CSVLines(cache, stream), sep=delimiter, **options)
-        prefix = _source_sample(stream)
-        delimiter = _sample_delimiter(prefix)
-        lines = _CSVLines(prefix, stream)
-        return pandas.read_csv(lines, sep=delimiter, **options)
+        index = max(levels) if levels else header
+        with SpooledTemporaryFile(max_size=65536, mode="w+t", encoding="utf-8",
+                                  errors="surrogatepass", newline="") as cache:
+            rewind = _rewinder(stream)
+            replay = rewind or (lambda: _replay_probe(cache, stream))
+            if isinstance(index, Integral) and index > 0:
+                delimiter = _later_header_delimiter(replay, index, levels - {index})
+            else:
+                prefix, limited = _source_sample(replay())
+                delimiter = _sample_delimiter(prefix, replay=replay if limited else None)
+            if rewind is not None:
+                rewind()
+            cache.seek(0)
+            options.setdefault("engine", "python")
+            return pandas.read_csv(_CSVLines(cache, stream), sep=delimiter, **options)
 
 
 def prepare_source(
@@ -567,41 +725,36 @@ def prepare_source(
     # Let pandas preserve the encoding of streams opened by the caller.
     encoding = _CSV_ENCODING if isinstance(base_path, (str, os.PathLike)) else None
     _logger.debug("Reading CSV source with legacy_drop=%s", legacy_drop)
+    options = {} if legacy_drop else {"engine": "python", "usecols": columns_to_keep}
+    file = _read_source_csv(
+        base_path, sep, encoding, header="infer" if infer else header_start,
+        on_bad_lines="warn", dtype=dtype, **options,
+    )
     if legacy_drop:
-        prefix = f"{date}"
-        if infer:
-            file = pandas.read_csv(base_path, sep=sep, dtype=dtype, encoding=encoding, on_bad_lines='warn')
-        else:
-            file = pandas.read_csv(base_path, sep=sep, dtype=dtype, encoding=encoding, header=header_start, on_bad_lines='warn')
-
-        raw_column_list = list(file.columns)
-        target_list = []
-        if white_list:
-            for i in range(len(columns_to_keep)):
-                target_list.append(raw_column_list.pop(int(columns_to_keep[i])))
         if not white_list:
-            clean_file = file.drop(columns=columns_to_drop)
-        elif white_list:
-            clean_file = file.filter(items=target_list)
-            return clean_file.iloc[range_of_interest_start: range_of_interest_end]
-        
-        return clean_file
-    else:
-        prefix = f"{date}"
-        file = _read_source_csv(
-            base_path, sep, encoding, header="infer" if infer else header_start,
-            on_bad_lines="warn", engine="python", usecols=columns_to_keep, dtype=dtype,
-        )
+            return file.drop(columns=columns_to_drop) if columns_to_drop is not None else file
+        if columns_to_keep is not None:
+            if callable(columns_to_keep):
+                targets = [name for name in file if columns_to_keep(name)]
+            else:
+                # The legacy API pops each position from the remaining columns.
+                # Numeric strings keep their original positional meaning.
+                remaining = list(file.columns)
+                targets = []
+                for i in range(len(columns_to_keep)):
+                    key = columns_to_keep[i]
+                    try:
+                        position = int(key)
+                    except (TypeError, ValueError):
+                        position = remaining.index(key)
+                    targets.append(remaining.pop(position))
+            file = file.filter(items=targets)
+        return file.iloc[range_of_interest_start:range_of_interest_end]
 
-        raw_column_list = list(file.columns)
-        if white_list:
-            clean_file = file
-        else:
-            clean_file = file.drop(columns=columns_to_drop, errors="ignore") if columns_to_drop else file
-
-        end = None if range_of_interest_end == -1 else range_of_interest_end
-        return clean_file.iloc[range_of_interest_start:end]
-
+    if not white_list and columns_to_drop:
+        file = file.drop(columns=columns_to_drop, errors="ignore")
+    end = None if range_of_interest_end == -1 else range_of_interest_end
+    return file.iloc[range_of_interest_start:end]
 
 
 def prepare_columns(column_name="", source=None, numeric = False, column_number= None, is_series = False, already_list= False):
@@ -942,42 +1095,51 @@ def sniff_delimiter(
     """Accepts either an open text handle or a path (.csv or .gz)."""
 
     def _read_and_sniff(f) -> Optional[str]:
-        # preserve caller's file position if it's a handle
-        pos = None
+        rewind = _rewinder(f)
         try:
-            pos = f.tell()
-        except Exception:
-            pass
-        sample = f.read(64 * 1024)  # ~64 KB
-        if pos is not None:
-            try:
-                f.seek(pos)
-            except Exception:
-                pass
-        try:
-            candidates = "".join(sniff_candidates)
-            # Trim a partial final line from the bounded prefix before using
-            # row widths. Sniffer retains its original sample and candidates.
+            candidates = "".join(dict.fromkeys(sniff_candidates))
+            chunks = []
+            remaining = 65536
+            while remaining:
+                chunk = f.read(remaining)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            sample = "".join(chunks)
             prefix = sample
-            if len(sample) == 64 * 1024:
+            if len(sample) == 65536:
                 prefix = sample[:max(sample.rfind("\n"), sample.rfind("\r")) + 1]
-            lines = _source_sample(StringIO(prefix, newline=""))
-            if lines and all(sep in ",;\t|^~:" for sep in candidates):
-                options = [sep for sep in dict.fromkeys(candidates) if sep in lines[0]]
-                if len(options) > 1:
-                    layouts = {sep: _sample_layout(lines, sep) for sep in options}
-                    wider = _wider_header(layouts)
-                    if wider is not None:
-                        return wider
-            return csv.Sniffer().sniff(sample, delimiters=candidates).delimiter
-        except csv.Error:
-            # A short record can defeat Sniffer's frequency test. Only use
-            # a unique candidate supported by the header and a full data row.
-            if len(sample) == 64 * 1024:
-                sample = sample[:max(sample.rfind("\n"), sample.rfind("\r")) + 1]
-            return _ragged_delimiter(sample, candidates)
+            if len(sample) == 65536 and rewind is not None and hasattr(f, "__iter__"):
+                replay = rewind
+            else:
+                # A non-seekable standalone sniff can only replay its prefix.
+                def replay():
+                    return StringIO(prefix, newline="")
+
+            lines, limited = _source_sample(replay())
+            start = next((i for i, line in enumerate(lines) if line.strip()), None)
+            if start is not None:
+                lines = lines[start:]
+                lines[0] = lines[0].lstrip("\ufeff")
+                restart = replay if limited else None
+                if set(candidates) == set(_CSV_SEPARATORS) and any(sep in lines[0] for sep in candidates):
+                    # On the default candidate set, share the importer's
+                    # historical header fallback for ties between dialects.
+                    delimiter = _source_delimiter(lines, replay=restart)
+                else:
+                    delimiter = _mixed_header_delimiter(lines, candidates, restart)
+                if delimiter is not None and delimiter in candidates:
+                    return delimiter
+            try:
+                return csv.Sniffer().sniff(sample, delimiters=candidates).delimiter
+            except csv.Error:
+                return _ragged_delimiter(prefix, candidates)
         except Exception:
             return None
+        finally:
+            if rewind is not None:
+                rewind()
 
     # Case 1: already a file-like object
     if hasattr(f_or_path, "read"):
@@ -1023,7 +1185,7 @@ def tag_scanner_csv_helper_v5(
     encoding: str = _CSV_ENCODING,
     delimiter: Optional[str] = None,
     sniff: bool = True,
-    sniff_candidates: Iterable[str] = (",", ";", "\t", "|", "^", "~"),
+    sniff_candidates: Iterable[str] = _CSV_SEPARATORS,
     columns: Optional[list[int]] = None,
     columns_by_name: Optional[list[str]] = None,
     occurrence: int = 1,
