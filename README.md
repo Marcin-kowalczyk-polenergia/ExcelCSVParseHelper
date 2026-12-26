@@ -15,7 +15,11 @@ records. A blank or invalid report date in A1 raises `ValueError`.
 
 ## Installation
 
-Requires Python 3.11 or later.
+Requires Python 3.11 or later, pandas 2.0 or later, openpyxl 3.1.5 or later,
+and LockFileSemaphore 3.1.3 or later. Windows also uses psutil and pywin32.
+Building from source requires setuptools 77.0.3 or later. The source
+distribution includes the functional tests. Both distributions declare
+the MIT license using SPDX metadata.
 
 ```bash
 python -m pip install ExcelCSVParseHelper
