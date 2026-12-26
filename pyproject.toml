@@ -20,7 +20,7 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
 ]
 dependencies = [
-    "pandas>=2.0",
+    "pandas>=2.2.2",
     "openpyxl>=3.1.5",
     "LockFileSemaphore>=3.1.5",
     "psutil; platform_system == 'Windows'",
