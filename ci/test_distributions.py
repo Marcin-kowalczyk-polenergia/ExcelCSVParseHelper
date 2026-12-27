@@ -42,9 +42,11 @@ def test_distribution_contents(suffix):
             assert not {"tests", "test"} & set(path.parts)
             assert not path.name.startswith("test_") and not path.name.endswith("_test.py")
     if suffix == "tar.gz":
-        tests = Path(__file__).parent
-        expected = {p.relative_to(tests.parent).as_posix() for p in tests.rglob("*.py")
-                    if p != Path(__file__)}
+        root = DIST.parent
+        expected = {p.relative_to(root).as_posix() for p in (root / "tests").rglob("*.py")}
         assert {n for n in files if n.startswith("tests/")} == expected
-    requirements = BytesParser().parsebytes(metadata).get_all("Requires-Dist", [])
+    assert not any(n.startswith(("ci/", ".github/")) for n in files)
+    headers = BytesParser().parsebytes(metadata)
+    assert headers["License-Expression"] == "MIT"
+    requirements = headers.get_all("Requires-Dist", [])
     assert not any("pytest" in dep.lower() for dep in requirements)
